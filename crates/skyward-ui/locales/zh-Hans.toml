@@ -606,6 +606,39 @@ wipe = "清除数据"
 relabel = "修复 SELinux 上下文"
 filesystems = "文件系统"
 
+plug_in = "插件"
+
+[plugin]
+hint = "搜索插件"
+store = "商店"
+installed = "已安装"
+view = "查看"
+none = "找不到插件"
+not_ready = "此版本暂不提供插件详情"
+version = "版本 {version}"
+permissions = "权限：{permissions}"
+no_permissions = "权限：无"
+screenshot = "截图"
+description = "描述"
+loading_shot = "正在加载截图…"
+loading_manifest = "正在加载插件描述…"
+no_shot = "没有可用的截图"
+install = "安装"
+uninstall = "卸载"
+install_invalid = "商店没有提供这个插件的安装信息"
+installed_ok = "插件已安装"
+uninstalled_ok = "插件已卸载"
+install_failed = "安装失败：{why}"
+uninstall_failed = "卸载失败：{why}"
+install_progress = "正在安装 {percent}%"
+
+
+runtime_empty = "没有正在运行的插件"
+[plugin_locked]
+title = "数据尚未解密"
+note = "插件需要读取手机内部存储，请先到解密页面完成 data 分区解密。"
+go = "前往解密"
+
 [home]
 tap_to_see_why = "点按查看原因"
 no_second_system = "未安装第二系统"

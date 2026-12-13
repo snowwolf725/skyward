@@ -621,6 +621,39 @@ wipe = "Очищення даних"
 relabel = "Виправлення контекстів SELinux"
 filesystems = "Файлові системи"
 
+plug_in = "Плагін"
+
+[plugin]
+hint = "Пошук плагінів"
+store = "Магазин"
+installed = "Встановлені"
+view = "Перегляд"
+none = "Плагінів не знайдено"
+not_ready = "Деталі плагінів недоступні у цій версії"
+version = "Version {version}"
+permissions = "Дозволи: {permissions}"
+no_permissions = "Дозволи: немає"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Завантаження опису плагіна…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Плагін не запущено"
+[plugin_locked]
+title = "Дані не розшифровані"
+note = "Плагіни потребують внутрішнього сховища телефону. Спочатку відкрийте розділ даних на сторінці розшифрування."
+go = "Перейти до розшифрування"
+
 [home]
 tap_to_see_why = "Торкніться, щоб побачити причину"
 no_second_system = "Другої системи немає"

@@ -616,6 +616,39 @@ wipe = "Cancella dati"
 relabel = "Correggi contesti SELinux"
 filesystems = "File system"
 
+plug_in = "Plugin"
+
+[plugin]
+hint = "Cerca plugin"
+store = "Negozio"
+installed = "Installati"
+view = "Vedi"
+none = "Nessun plugin trovato"
+not_ready = "I dettagli dei plugin non sono disponibili in questa versione"
+version = "Version {version}"
+permissions = "Autorizzazioni: {permissions}"
+no_permissions = "Autorizzazioni: nessuna"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Caricamento della descrizione del plugin…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Nessun plugin in esecuzione"
+[plugin_locked]
+title = "Dati non decrittografati"
+note = "I plugin necessitano della memoria interna del telefono. Apri prima la partizione dati nella pagina di decrittazione."
+go = "Vai a decrittazione"
+
 [home]
 tap_to_see_why = "Tocca per vedere il motivo"
 no_second_system = "Nessun secondo sistema"

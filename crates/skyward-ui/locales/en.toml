@@ -698,6 +698,39 @@ wipe = "Wipe data"
 relabel = "Fix SELinux contexts"
 filesystems = "Filesystems"
 
+plug_in = "Plug-in"
+
+[plugin]
+hint = "Search plug-ins"
+store = "Store"
+installed = "Installed"
+view = "View"
+none = "No plug-ins found"
+not_ready = "Plug-in details are not available in this build"
+version = "Version {version}"
+permissions = "Permissions: {permissions}"
+no_permissions = "Permissions: none"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Loading plug-in description…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "No plug-in is running"
+[plugin_locked]
+title = "Data not decrypted"
+note = "Plug-ins need the phone's internal storage. Open the data partition on the Decrypt page first."
+go = "Go to Decrypt"
+
 [home]
 # Under the word that the second system did not start.
 tap_to_see_why = "Tap to see why"

@@ -162,6 +162,22 @@ pub struct State {
     pub turned_down: Option<TurnedDown>,
     /// What is typed in the search field.
     pub search: Line,
+    /// What is typed in the plug-in page's search field.
+    pub plugin_search: Line,
+    /// The plug-in list shown: 0 for the store, 1 for installed.
+    pub plugin_tab: usize,
+    /// Whether the plug-in page's search field is being typed into.
+    pub plugin_focused: bool,
+    /// The plug-ins the runtime found in the phone's shared storage.
+    pub plugins: Vec<skyward_plugin::Entry>,
+    /// The offers downloaded from the plug-in store.
+    pub store: Vec<skyward_plugin::Entry>,
+    /// The offer whose details the page shows.
+    pub plugin_detail: Option<skyward_plugin::Entry>,
+    /// The URL and state of its screenshot, when the store names one.
+    pub plugin_shot: Option<(String, PlugInShot)>,
+    /// The store's install of the detail page's plug-in, while it runs.
+    pub plugin_install: Option<PlugInInstall>,
     /// The on-screen keyboard's layer.
     pub layer: Layer,
     /// The keys of the on-screen keyboard fingers hold down, and the choice
@@ -330,6 +346,14 @@ impl Default for State {
             code: String::new(),
             turned_down: None,
             search: Line::default(),
+            plugin_search: Line::default(),
+            plugin_tab: 0,
+            plugin_focused: false,
+            plugins: Vec::new(),
+            store: Vec::new(),
+            plugin_detail: None,
+            plugin_shot: None,
+            plugin_install: None,
             layer: Layer::Letters,
             held: Vec::new(),
             files: Folder::new("/"),

@@ -813,6 +813,10 @@ mod tests {
             Screen::Backup,
             Screen::Restore,
             Screen::Advanced,
+            Screen::PlugIn,
+            Screen::PlugInLocked,
+            Screen::PlugInRuntime,
+            Screen::PlugInDetail,
             Screen::Files,
             Screen::Terminal,
             Screen::Language,
@@ -1027,4 +1031,47 @@ mod tests {
         assert!(app.morph.is_none());
         assert_eq!(top(&screen), Some(home.ceil()));
     }
+
+    /// A plug-in list taller than the panel makes a canvas taller than one
+    /// screen, so the rest scrolls into view instead of being clipped away.
+    #[test]
+    fn a_long_plug_in_list_grows_the_page_so_it_can_scroll() {
+        let (f, i) = (fonts(), info());
+        let mut state = State::default();
+        let offers: Vec<String> = (0..20)
+            .map(|k| {
+                format!(
+                    "{{\"id\":\"p{k}\",\"name\":\"Plug-in {k}\",\"version\":\"1.0\",\"screenshot\":\"default.png\",\"manifest_url\":\"https://example.test/manifest.json\",\"package_url\":\"https://example.test/p{k}.aerap\",\"package_size\":1234,\"package_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"category\":\"tools\",\"summary\":\"A longer summary that takes up another line on the page.\"}}"
+                )
+            })
+            .collect();
+        let raw = format!("{{\"schema\":1,\"plugins\":[{}]}}", offers.join(","));
+        state.store = skyward_plugin::parse_catalog(raw.as_bytes(), "en").unwrap();
+        let t = Theme::light(W, H, PPD);
+        let cx = Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band: None };
+        let page = pages::render(Screen::PlugIn, &cx);
+        assert!(page.canvas.h > H, "twenty plug-ins must make the page scroll, not clip at one screen");
+        assert!(page.hits.len() >= 20, "every plug-in stays reachable below the fold");
+    }
+
+    /// A detail page ends just below its content: no empty canvas left to
+    /// scroll the words out of view into.
+    #[test]
+    fn a_plug_in_detail_ends_at_its_content() {
+        let (f, i) = (fonts(), info());
+        let mut state = State::default();
+        state.plugin_detail = skyward_plugin::parse_catalog(
+            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Short."}]}"#,
+            "en",
+        )
+        .unwrap()
+        .pop();
+        let short = 1200;
+        let t = Theme::light(W, short, PPD);
+        let cx = Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band: None };
+        let page = pages::render(Screen::PlugInDetail, &cx);
+        assert!(page.canvas.h < short * 3, "the detail page must be trimmed to its content, not left three screens tall");
+        assert!(page.canvas.h >= short, "and never shorter than the panel");
+    }
+
 }

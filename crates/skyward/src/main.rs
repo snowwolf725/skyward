@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 mod backup;
 #[cfg(target_os = "android")]
+mod catalog;
+#[cfg(target_os = "android")]
 mod decrypt;
 #[cfg(target_os = "android")]
 mod filework;
@@ -23,6 +25,10 @@ mod keys;
 mod merge;
 #[cfg(target_os = "android")]
 mod partwork;
+#[cfg(target_os = "android")]
+mod plugin_install;
+#[cfg(target_os = "android")]
+mod plugin_manifest;
 #[cfg(target_os = "android")]
 mod pty;
 #[cfg(target_os = "android")]

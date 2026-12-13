@@ -616,6 +616,39 @@ wipe = "Borrar datos"
 relabel = "Corregir contextos SELinux"
 filesystems = "Sistemas de archivos"
 
+plug_in = "Complemento"
+
+[plugin]
+hint = "Buscar complementos"
+store = "Tienda"
+installed = "Instalados"
+view = "Ver"
+none = "No hay complementos"
+not_ready = "Los detalles de complementos no estan disponibles en esta version"
+version = "Version {version}"
+permissions = "Permisos: {permissions}"
+no_permissions = "Permisos: ninguno"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Cargando la descripción del complemento…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "No hay ningún complemento en ejecución"
+[plugin_locked]
+title = "Datos sin descifrar"
+note = "Los complementos necesitan el almacenamiento interno del teléfono. Abre primero la partición de datos en la página de descifrado."
+go = "Ir a descifrar"
+
 [home]
 tap_to_see_why = "Toca para ver el motivo"
 no_second_system = "Sin segundo sistema"

@@ -621,6 +621,39 @@ wipe = "Czyszczenie danych"
 relabel = "Konteksty SELinux"
 filesystems = "Systemy plików"
 
+plug_in = "Dodatek"
+
+[plugin]
+hint = "Szukaj dodatkow"
+store = "Sklep"
+installed = "Zainstalowane"
+view = "Zobacz"
+none = "Nie znaleziono dodatkow"
+not_ready = "Szczegoly dodatkow nie sa dostepne w tej wersji"
+version = "Version {version}"
+permissions = "Uprawnienia: {permissions}"
+no_permissions = "Uprawnienia: brak"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Ładowanie opisu wtyczki…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Żaden dodatek nie jest uruchomiony"
+[plugin_locked]
+title = "Dane nie są odszyfrowane"
+note = "Dodatki potrzebują pamięci wewnętrznej telefonu. Najpierw otwórz partycję danych na stronie odszyfrowywania."
+go = "Przejdź do odszyfrowania"
+
 [home]
 tap_to_see_why = "Kliknij, aby poznać powód"
 no_second_system = "Brak drugiego systemu"

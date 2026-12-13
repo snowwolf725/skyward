@@ -145,6 +145,18 @@ impl Canvas {
         Self::band(w, h, 0..h, 0..w, color)
     }
 
+    /// A whole canvas holding the RGBA pixels given, four bytes each.
+    pub fn from_rgba(w: u32, h: u32, rgba: Vec<u8>) -> Self {
+        assert_eq!(rgba.len(), w as usize * h as usize * 4, "RGBA pixels fill the canvas");
+        Self { w, h, data: rgba, top: 0, bottom: h, left: 0, span: w }
+    }
+
+    /// The RGBA bytes of a whole canvas, four to a pixel.
+    pub fn pixels(&self) -> &[u8] {
+        assert!(self.whole(), "pixels are read from a whole canvas");
+        &self.data
+    }
+
     /// A canvas `w` × `h` that holds only rows `rows` of it, and of those
     /// only columns `cols`, every pixel of them `color`.
     pub fn band(w: u32, h: u32, rows: std::ops::Range<u32>, cols: std::ops::Range<u32>, color: Rgba) -> Self {

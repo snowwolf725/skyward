@@ -616,6 +616,39 @@ wipe = "Effacer les données"
 relabel = "Corriger les contextes SELinux"
 filesystems = "Systèmes de fichiers"
 
+plug_in = "Extension"
+
+[plugin]
+hint = "Rechercher des extensions"
+store = "Boutique"
+installed = "Installees"
+view = "Voir"
+none = "Aucune extension trouvee"
+not_ready = "Les details des extensions ne sont pas disponibles dans cette version"
+version = "Version {version}"
+permissions = "Autorisations : {permissions}"
+no_permissions = "Autorisations : aucune"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Chargement de la description du module…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Aucune extension n'est en cours d'exécution"
+[plugin_locked]
+title = "Données non déchiffrées"
+note = "Les extensions ont besoin du stockage interne du téléphone. Ouvrez d'abord la partition de données sur la page de déchiffrement."
+go = "Aller au déchiffrement"
+
 [home]
 tap_to_see_why = "Appuyez pour voir pourquoi"
 no_second_system = "Aucun second système"

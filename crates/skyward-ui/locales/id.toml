@@ -606,6 +606,39 @@ wipe = "Hapus data"
 relabel = "Perbaiki konteks SELinux"
 filesystems = "Sistem file"
 
+plug_in = "Plug-in"
+
+[plugin]
+hint = "Cari plug-in"
+store = "Toko"
+installed = "Terpasang"
+view = "Lihat"
+none = "Plug-in tidak ditemukan"
+not_ready = "Detail plug-in tidak tersedia di versi ini"
+version = "Version {version}"
+permissions = "Izin: {permissions}"
+no_permissions = "Izin: tidak ada"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Memuat deskripsi plugin…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Tidak ada plug-in yang berjalan"
+[plugin_locked]
+title = "Data belum didekripsi"
+note = "Plug-in memerlukan penyimpanan internal ponsel. Buka partisi data di halaman Dekripsi terlebih dahulu."
+go = "Buka Dekripsi"
+
 [home]
 tap_to_see_why = "Ketuk untuk lihat sebabnya"
 no_second_system = "Tidak ada sistem kedua"

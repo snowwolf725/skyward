@@ -1588,6 +1588,8 @@ pub enum Trail<'a> {
     Value(&'a str),
     /// Right-aligned grey text with no chevron (read-only information).
     Text(&'a str),
+    /// A link-coloured value, such as a plug-in's View.
+    Link(&'a str),
     Switch(bool),
     Badge(&'a str),
     Check(bool),
@@ -1715,7 +1717,7 @@ fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
         Trail::None => m.inner,
         Trail::Arrow => m.chevron_inset + m.chevron_w + m.value_gap,
         Trail::Value(_) => m.chevron_inset + m.chevron_w + m.value_gap * 2.0,
-        Trail::Text(_) => m.inner + m.value_gap,
+        Trail::Text(_) | Trail::Link(_) => m.inner + m.value_gap,
         Trail::Switch(_) => m.inner + m.switch_w + m.value_gap,
         Trail::Badge(_) => m.inner + m.badge_w + m.value_gap,
         Trail::Check(_) => m.inner + m.dp(24.0) + m.value_gap,
@@ -1735,7 +1737,7 @@ fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
     // the rest, and no less than half the row, on as many lines as it
     // takes there.
     let (value_lines, value_w, value_max) = match r.trail {
-        Trail::Value(s) | Trail::Text(s) | Trail::Choice(s) | Trail::CheckValue(s, _) => {
+        Trail::Value(s) | Trail::Text(s) | Trail::Link(s) | Trail::Choice(s) | Trail::CheckValue(s, _) => {
             let room = card_w - text_x - end;
             let narrowest = if one_line {
                 title_w
@@ -1836,6 +1838,7 @@ fn draw_row(c: &mut Canvas, t: &Theme, f: &Fonts, r: &Row, lay: &Layout, top: f3
             lay.draw_value(c, t, f, chev_left - m.value_gap, cy, tone.value);
         }
         Trail::Text(_) => lay.draw_value(c, t, f, right - m.inner, cy, tone.value),
+        Trail::Link(_) => lay.draw_value(c, t, f, right - m.inner, cy, t.pal.accent),
         Trail::Switch(on) => switch(c, t, right - m.inner, cy, on),
         Trail::Badge(s) => {
             let (bw, bh) = (m.badge_w, m.badge_h);

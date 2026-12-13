@@ -291,6 +291,22 @@ impl App {
                 }
                 self.state.backup_job = None;
             }
+            // The plug-in search field lets back put the keyboard away
+            // before leaving the page.
+            Screen::PlugIn if self.state.plugin_focused => {
+                self.state.plugin_focused = false;
+                self.refresh();
+                return false;
+            }
+            // The plug-in's library is unmapped as its page is left.
+            Screen::PlugInRuntime => {
+                crate::plugin_runtime::unload();
+                self.plugin_touch = None;
+            }
+            Screen::PlugInDetail => {
+                self.state.plugin_detail = None;
+                self.state.plugin_shot = None;
+            }
             _ => {}
         }
         if screen == Screen::Installing {
@@ -379,6 +395,14 @@ impl App {
                 self.state.layer = Layer::Letters;
                 Vec::new()
             }
+            Screen::PlugIn => {
+                self.state.plugin_search.clear();
+                self.state.plugin_tab = 0;
+                self.state.plugin_focused = false;
+                self.state.layer = Layer::Letters;
+                vec![Effect::ReadPlugins, Effect::FetchCatalog]
+            }
+            Screen::PlugInRuntime | Screen::PlugInDetail => Vec::new(),
             Screen::Terminal => {
                 self.state.layer = Layer::Letters;
                 if self.term.is_none() {
@@ -529,10 +553,12 @@ mod tests {
     #[test]
     fn every_unfinished_entry_now_opens_its_page() {
         let (f, i) = (fonts(), DeviceInfo { slot: Some(Slot::B), ..info() });
-        let routes: [(Screen, Screen); 13] = [
+        let routes: [(Screen, Screen); 15] = [
             (Screen::Home, Screen::Search),
             (Screen::Home, Screen::Backup),
             (Screen::Home, Screen::Restore),
+            (Screen::Home, Screen::PlugIn),
+            (Screen::Home, Screen::PlugInLocked),
             (Screen::Home, Screen::Advanced),
             (Screen::Advanced, Screen::Files),
             (Screen::Advanced, Screen::Terminal),
@@ -546,6 +572,9 @@ mod tests {
         ];
         for (from, to) in routes {
             let mut app = App::new(from, W, H, PPD);
+            if to == Screen::PlugIn {
+                app.state.data = Data::Open;
+            }
             tap(&mut app, &f, &i, Action::Open(to));
             assert_eq!(app.screen(), to, "from {from:?}");
         }

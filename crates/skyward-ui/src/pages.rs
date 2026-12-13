@@ -1,7 +1,7 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupField, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field, FileKind,
     FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log,
-    Menu, Missing, Part, Pick, Place, Region, Rows,
+    Menu, Missing, Part, Pick, Place, PlugInInstall, PlugInShot, Region, Rows,
     Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
     ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, LOGS, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, slider_place, starting,
 };
@@ -25,6 +25,7 @@ use skyward_net::download::Progress;
 use skyward_net::saved::Saved;
 use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Bands, Network, Power, Stage as Joining};
+use skyward_plugin::{Color as PluginColor, Icon as PluginIcon, Tab as PluginTab};
 use skyward_systems::{Held, Other, Who};
 use skyward_vab::{Slot, Standing};
 use std::borrow::Cow;
@@ -84,6 +85,10 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::BackupName => backup_name(cx),
         Screen::BackupJob => backup_job(cx),
         Screen::Advanced => advanced(cx),
+        Screen::PlugIn => plugin(cx),
+        Screen::PlugInLocked => plugin_locked(cx),
+        Screen::PlugInRuntime => plugin_runtime(cx),
+        Screen::PlugInDetail => plugin_detail(cx),
         Screen::Files => files(cx),
         Screen::FileInfo => file_info(cx),
         Screen::Permissions => permissions(cx),
@@ -318,10 +323,12 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     out.extend(hits(&tools.rows, &tool_screens.map(Action::Open)));
     y = tools.bottom + t.m.card_gap;
     let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
-    let system_screens = [Screen::Wipe, Screen::Advanced, Screen::Settings, Screen::Reboot];
+    let plug_in = if cx.state.data.storage_open() { Screen::PlugIn } else { Screen::PlugInLocked };
+    let system_screens = [Screen::Wipe, plug_in, Screen::Advanced, Screen::Settings, Screen::Reboot];
     let system_active = active.and_then(|a| system_screens.iter().position(|&s| s == a));
     let system = widgets::list_active(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
+        Row::new(l.pick(texts::page::PLUG_IN)).icon(PURPLE, Icon::Layers),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
@@ -2326,6 +2333,329 @@ pub fn advanced(cx: &Ctx) -> Frame {
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
 }
 
+/// The plug-in catalogue and its filtering live in `skyward-plugin`. These
+/// two maps are the only place the UI's own icon and colour types meet it.
+fn plugin_icon(icon: PluginIcon) -> Icon {
+    match icon {
+        PluginIcon::Globe => Icon::Globe,
+        PluginIcon::Layers => Icon::Layers,
+        PluginIcon::Folder => Icon::Folder,
+        PluginIcon::More => Icon::More,
+        PluginIcon::Wlan => Icon::Wlan,
+        PluginIcon::Terminal => Icon::Terminal,
+        PluginIcon::Info => Icon::Log,
+    }
+}
+
+fn plugin_color(color: PluginColor) -> Rgba {
+    match color {
+        PluginColor::Blue => BLUE,
+        PluginColor::Green => GREEN,
+        PluginColor::Purple => PURPLE,
+        PluginColor::Slate => SLATE,
+        PluginColor::Orange => ORANGE,
+        PluginColor::Red => RED,
+    }
+}
+
+/// The plug-in manager waits until the data partition is open: why, and
+/// the way to the page that opens it.
+pub fn plugin_locked(cx: &Ctx) -> Frame {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let mut c = page(cx);
+    let mut out = Vec::new();
+    let m = &t.m;
+    let x = m.w as f32 / 2.0;
+    let sign_cy = m.dp(150.0);
+    c.fill_circle(x, sign_cy, m.dp(30.0), t.pal.card);
+    icons::glyph(&mut c, Icon::Lock, x, sign_cy, m.dp(40.0), t.pal.accent);
+    let title = l.pick(texts::plugin_locked::TITLE);
+    let room = m.w as f32 - m.title_x * 2.0;
+    let more = widgets::centred(&mut c, &f.heading, title, x, sign_cy + m.dp(64.0), m.dp(24.0), m.dp(TITLE_PITCH), t.pal.text, room);
+    widgets::centred(
+        &mut c,
+        &f.body,
+        l.pick(texts::plugin_locked::NOTE),
+        x,
+        sign_cy + m.dp(98.0) + more,
+        m.sub_px,
+        m.sub_pitch,
+        t.pal.subtitle,
+        room,
+    );
+    let go = widgets::button(&mut c, t, f, sign_cy + m.dp(150.0) + more, l.pick(texts::plugin_locked::GO));
+    out.push(Hit { rect: go, action: Action::Open(Screen::Decrypt) });
+    Frame::new(t, c, out, l.pick(texts::page::PLUG_IN), m.content_top)
+}
+
+/// The page a plug-in's own library draws into. The recovery still owns
+/// the panel and the touchscreen; the plug-in only fills this rectangle.
+pub fn plugin_runtime(cx: &Ctx) -> Frame {
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let mut c = page(cx);
+    let top = crate::plugin_runtime::content_top(t);
+    let x = t.m.margin;
+    let w = (t.m.w as f32 - x * 2.0).max(0.0) as u32;
+    let h = (t.m.h as f32 - top - t.m.bottom_margin).max(0.0) as u32;
+    let drawn = if w > 0 && h > 0 { crate::plugin_runtime::draw(&mut c, f, x, top, w, h) } else { false };
+    if !drawn {
+        let note = crate::plugin_runtime::error().unwrap_or_else(|| l.pick(texts::plugin::RUNTIME_EMPTY).to_string());
+        widgets::centred(
+            &mut c,
+            &f.body,
+            &note,
+            t.m.w as f32 / 2.0,
+            top + t.m.dp(80.0),
+            t.m.sub_px,
+            t.m.sub_pitch,
+            t.pal.subtitle,
+            w as f32,
+        );
+    }
+    Frame { header: false, ..Frame::new(t, c, Vec::new(), l.pick(texts::page::PLUG_IN), top) }
+}
+
+/// The two tabs of the plug-in page, in the stock rounded strip.
+fn plugin_tabs(c: &mut Canvas, t: &Theme, f: &Fonts, row: Rect, names: &[&str], chosen: usize) -> Vec<Rect> {
+    let m = &t.m;
+    let gap = m.dp(4.0);
+    let half = (row.w - gap) / 2.0;
+    let inset = m.dp(3.0);
+    c.fill_round_rect(row.x, row.y, row.w, row.h, row.h / 2.0, t.pal.track);
+    names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let at = Rect::new(row.x + (half + gap) * k as f32, row.y + inset, half, row.h - inset * 2.0);
+            if k == chosen {
+                c.fill_round_rect(at.x, at.y, at.w, at.h, at.h / 2.0, t.pal.card);
+            }
+            let ink = if k == chosen { t.pal.text } else { t.pal.subtitle };
+            c.text_center_in(&f.heading, name, at.x + at.w / 2.0, at.y + at.h / 2.0, m.dp(15.0), ink, at.w - m.dp(12.0));
+            at
+        })
+        .collect()
+}
+
+/// The plug-in manager: a field to look for one by name, the store and the
+/// installed list, and a row for each plug-in found.
+pub fn plugin(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let field_w = t.m.w as f32 - t.m.margin * 2.0;
+    let field_at = Rect::new(t.m.margin, top, field_w, t.m.search_h);
+    let field = widgets::search_field(
+        &mut c,
+        t,
+        f,
+        field_at.x,
+        field_at.w,
+        field_at.y + field_at.h / 2.0,
+        &s.plugin_search,
+        l.pick(texts::plugin::HINT),
+    );
+    out.push(Hit { rect: field.field, action: Action::PlugInSearch });
+    // Under the button that clears it, which is pushed after: a finger on
+    // the text itself also puts the cursor there.
+    out.push(Hit { rect: field.text.rect, action: Action::PlugInSearch });
+    if let Some(clear) = field.clear {
+        out.push(Hit { rect: clear, action: Action::ClearPlugInSearch });
+    }
+    let tab_row = Rect::new(t.m.margin, field.field.y + field.field.h + t.m.dp(16.0), field_w, t.m.dp(46.0));
+    let tabs = plugin_tabs(&mut c, t, f, tab_row, &[l.pick(texts::plugin::STORE), l.pick(texts::plugin::INSTALLED)], s.plugin_tab);
+    out.extend(tabs.into_iter().enumerate().map(|(k, rect)| Hit { rect, action: Action::PlugInTab(k) }));
+
+    let shown = skyward_plugin::visible(PluginTab::from_index(s.plugin_tab), &s.plugin_search, &s.store, &s.plugins);
+    let list_top = tab_row.y + tab_row.h + t.m.dp(14.0);
+    let view = l.pick(texts::plugin::VIEW);
+    let rows: Vec<Row> = shown
+        .iter()
+        .map(|p| Row::new(&p.name).subtitle(&p.detail).icon(plugin_color(p.color), plugin_icon(p.icon)).trail(Trail::Link(view)))
+        .collect();
+    let list = if rows.is_empty() {
+        widgets::list(&mut c, t, f, list_top, &[Row::new(l.pick(texts::plugin::NONE)).trail(Trail::None)])
+    } else {
+        widgets::list(&mut c, t, f, list_top, &rows)
+    };
+    if !shown.is_empty() {
+        out.extend(shown.iter().enumerate().zip(&list.rows).map(|((k, _), &rect)| Hit { rect, action: Action::PlugInView(k) }));
+    }
+    let mut frame = Frame::new(t, fit(c, t, list.bottom), out, l.pick(texts::page::PLUG_IN), top);
+    if s.plugin_focused {
+        keyboard_hits(&mut frame.canvas, t, f, s, l.pick(texts::keyboard::ENTER), &mut frame.hits);
+        frame.caret = Some(field.caret);
+    }
+    frame.fields = vec![(Action::PlugInSearch, field.text)];
+    frame
+}
+
+/// The store's words about one plug-in. The screenshot is asked for in a
+/// worker, so a slow or missing image never holds the page up: it shows a
+/// placeholder until the answer comes, then the picture or a default tile.
+pub fn plugin_detail(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let Some(offer) = s.plugin_detail.as_ref() else {
+        let mut c = page(cx);
+        let note = l.pick(texts::plugin::NOT_READY);
+        widgets::centred(
+            &mut c,
+            &f.body,
+            note,
+            t.m.w as f32 / 2.0,
+            t.m.content_top + t.m.dp(80.0),
+            t.m.sub_px,
+            t.m.sub_pitch,
+            t.pal.subtitle,
+            t.m.w as f32 - t.m.margin * 2.0,
+        );
+        return Frame::new(t, c, Vec::new(), l.pick(texts::page::PLUG_IN), t.m.content_top);
+    };
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let m = &t.m;
+    let top = m.content_top;
+    let x = m.title_x;
+    let room = m.w as f32 - x * 2.0;
+
+    let mut y = top;
+    c.text_top(&f.heading, &offer.name, x, y, m.dp(26.0), t.pal.text, Some(room));
+    y += m.dp(40.0);
+    if !offer.version.is_empty() {
+        let version = texts::plugin::version(l, &offer.version);
+        c.text_top(&f.body, &version, x, y, m.sub_px, t.pal.subtitle, Some(room));
+        y += m.sub_pitch;
+    }
+    let manifest = offer.manifest_words.as_ref();
+    if let Some(words) = manifest {
+        let permissions = if words.permissions.is_empty() {
+            l.pick(texts::plugin::NO_PERMISSIONS).to_string()
+        } else {
+            texts::plugin::permissions(l, words.permissions.join(", "))
+        };
+        c.text_top(&f.body, &permissions, x, y, m.sub_px, t.pal.subtitle, Some(room));
+        y += m.sub_pitch;
+    }
+    let summary = manifest.map_or("", |w| w.summary.as_str());
+    if summary.is_empty() {
+        c.text_top(&f.body, l.pick(texts::plugin::LOADING_MANIFEST), x, y, m.sub_px, t.pal.subtitle, Some(room));
+        y += m.sub_pitch;
+    } else {
+        y = widgets::paragraph(&mut c, t, f, y, summary);
+    }
+
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::plugin::SCREENSHOT));
+    let (box_w, box_h) = (room, m.dp(190.0));
+    c.fill_round_rect(x, y, box_w, box_h, m.card_radius, t.pal.card);
+    let inside_x = x + m.dp(10.0);
+    let inside_y = y + m.dp(10.0);
+    let inside_w = box_w - m.dp(20.0);
+    let inside_h = box_h - m.dp(20.0);
+    let drawn = match &s.plugin_shot {
+        Some((_, PlugInShot::Ready(bytes))) => {
+            shot_canvas(bytes, inside_w as u32, inside_h as u32).is_some_and(|shot| {
+                let (sx, sy) = (inside_x + (inside_w - shot.w as f32) / 2.0, inside_y + (inside_h - shot.h as f32) / 2.0);
+                c.lay(&shot, sx.round() as i32, sy.round() as i32, 1.0);
+                true
+            })
+        }
+        _ => false,
+    };
+    if !drawn {
+        let note = match &s.plugin_shot {
+            Some((_, PlugInShot::Loading)) => l.pick(texts::plugin::LOADING_SHOT),
+            _ => l.pick(texts::plugin::NO_SHOT),
+        };
+        icons::glyph(&mut c, Icon::Log, x + room / 2.0, y + box_h / 2.0 - m.dp(14.0), m.dp(44.0), t.pal.subtitle);
+        widgets::centred(
+            &mut c,
+            &f.body,
+            note,
+            x + room / 2.0,
+            y + box_h / 2.0 + m.dp(26.0),
+            m.sub_px,
+            m.sub_pitch,
+            t.pal.subtitle,
+            room - m.dp(24.0),
+        );
+    }
+    y += box_h + m.dp(12.0);
+
+    y = widgets::section(&mut c, t, f, y, l.pick(texts::plugin::DESCRIPTION));
+    let description = manifest.map_or("", |w| w.description.as_str());
+    if description.is_empty() {
+        c.text_top(&f.body, l.pick(texts::plugin::LOADING_MANIFEST), x, y, m.sub_px, t.pal.subtitle, Some(room));
+        y += m.sub_pitch;
+    } else {
+        y = widgets::paragraph(&mut c, t, f, y, description);
+    }
+    // The button is the install task's own progress while a package comes
+    // in, and turns into Uninstall once the plug-in is on the phone.
+    let downloading = s
+        .plugin_install
+        .map(|PlugInInstall::Downloading { percent }| texts::plugin::install_progress(l, percent));
+    let (label, tapped) = if offer.installed {
+        (l.pick(texts::plugin::UNINSTALL), Some(Action::PlugInUninstall))
+    } else if let Some(progress) = &downloading {
+        (progress.as_str(), None)
+    } else {
+        (l.pick(texts::plugin::INSTALL), Some(Action::PlugInInstall))
+    };
+    let install = widgets::button(&mut c, t, f, y + m.dp(18.0), label);
+    if let Some(action) = tapped {
+        out.push(Hit { rect: install, action });
+    }
+    // End the page just below the button, so scrolling stops there instead
+    // of letting the words slide out of view into empty canvas.
+    Frame::new(t, fit(c, t, install.y + install.h), out, l.pick(texts::page::PLUG_IN), top)
+}
+
+/// Decode the store's PNG into a canvas that fits the card. Anything the
+/// decoder cannot make sense of is left to the caller's default picture.
+fn shot_canvas(bytes: &[u8], max_w: u32, max_h: u32) -> Option<Canvas> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (w, h, color) = (reader.info().width, reader.info().height, reader.info().color_type);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return None;
+    }
+    let channels = match color {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        _ => return None,
+    };
+    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut raw).ok()?;
+    let pixels = raw.get(..frame.buffer_size())?;
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    for px in pixels.chunks_exact(channels) {
+        match channels {
+            1 => rgba.extend_from_slice(&[px[0], px[0], px[0], 255]),
+            2 => rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]),
+            3 => rgba.extend_from_slice(&[px[0], px[1], px[2], 255]),
+            _ => rgba.extend_from_slice(&[px[0], px[1], px[2], px[3]]),
+        }
+    }
+    let whole = Canvas::from_rgba(w, h, rgba);
+    let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32);
+    let (dw, dh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
+    let mut fitted = Canvas::new(dw, dh);
+    for dy in 0..dh {
+        let sy = dy as usize * h as usize / dh as usize;
+        for dx in 0..dw {
+            let sx = dx as usize * w as usize / dw as usize;
+            let at = (sy * w as usize + sx) * 4;
+            let px = &whole.pixels()[at..at + 4];
+            fitted.blend(dx as i32, dy as i32, Rgba { r: px[0], g: px[1], b: px[2], a: px[3] }, 1.0);
+        }
+    }
+    Some(fitted)
+}
+
 /// Giving the data partition's files the SELinux labels the installed
 /// system's rules give them: what it does, and a swipe to start it; then
 /// how far it has come, a way to stop it, and how it ended.
@@ -4192,6 +4522,23 @@ mod tests {
         r.at = None;
         r.outcome = Some(BackupEnd::Refused(BackupRefusal::OlderAndroid { was: "17".into(), now: "16".into() }));
         assert_eq!(states(&r), ["未开始", "未开始"]);
+    }
+
+    #[test]
+    fn a_screenshot_the_decoder_cannot_read_falls_back_to_the_default_picture() {
+        assert!(super::shot_canvas(b"not a png", 100, 100).is_none());
+        let art = Canvas::band(5, 5, 0..5, 0..5, Rgba::rgb(10, 20, 30));
+        let mut png = Vec::new();
+        art.write_png(&mut png).unwrap();
+        let shown = super::shot_canvas(&png, 40, 40).expect("a PNG the recovery wrote itself is decoded");
+        assert_eq!(shown.w, 40, "a small screenshot is scaled into the card");
+        assert_eq!(shown.h, 40);
+        assert_eq!(shown.pixels()[0..4], [10, 20, 30, 255]);
+
+        let giant = Canvas::band(5000, 1, 0..1, 0..5000, Rgba::rgb(1, 2, 3));
+        let mut big = Vec::new();
+        giant.write_png(&mut big).unwrap();
+        assert!(super::shot_canvas(&big, 40, 40).is_none(), "an oversized picture is refused");
     }
 
     #[test]

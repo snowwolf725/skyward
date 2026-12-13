@@ -611,6 +611,39 @@ wipe = "Verileri temizle"
 relabel = "SELinux bağlamlarını düzelt"
 filesystems = "Dosya sistemleri"
 
+plug_in = "Eklenti"
+
+[plugin]
+hint = "Eklenti ara"
+store = "Magaza"
+installed = "Yuklu"
+view = "Goruntule"
+none = "Eklenti bulunamadi"
+not_ready = "Bu derlemede eklenti ayrintilari kullanilamiyor"
+version = "Version {version}"
+permissions = "İzinler: {permissions}"
+no_permissions = "İzinler: yok"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Eklenti açıklaması yükleniyor…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Çalışan eklenti yok"
+[plugin_locked]
+title = "Veriler şifrelenmedi"
+note = "Eklentiler telefonun dahili depolamasını gerektirir. Önce Şifre Çözme sayfasında veri bölümünü açın."
+go = "Şifre Çözme'ye git"
+
 [home]
 tap_to_see_why = "Nedenini görmek için dokunun"
 no_second_system = "İkinci sistem yok"

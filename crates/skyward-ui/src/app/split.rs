@@ -43,7 +43,8 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::TimeZones(_)
         | Screen::SkywardUpdate => Some(Screen::Settings),
         Screen::Reboot => Some(Screen::Reboot),
-        Screen::Home | Screen::Search | Screen::Fastboot | Screen::CantStart | Screen::Unhandled => None,
+        Screen::Home | Screen::Search | Screen::PlugIn | Screen::PlugInLocked | Screen::PlugInRuntime
+        | Screen::PlugInDetail | Screen::Fastboot | Screen::CantStart | Screen::Unhandled => None,
     }
 }
 

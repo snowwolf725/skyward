@@ -10,6 +10,7 @@ members = [
     "crates/skyward-modules",
     "crates/skyward-omapi",
     "crates/skyward-programs",
+    "crates/skyward-plugin",
     "crates/skyward-ui",
     "crates/skyward-crypto",
     "crates/skyward-files",

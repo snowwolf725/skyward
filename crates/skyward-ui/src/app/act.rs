@@ -21,6 +21,96 @@ impl App {
                 }
                 return self.arrive_at(s);
             }
+            Action::PlugInSearch => {
+                self.state.plugin_focused = true;
+                self.state.layer = Layer::Letters;
+                self.refresh();
+            }
+            Action::ClearPlugInSearch => {
+                self.state.plugin_search.clear();
+                self.edits += 1;
+                self.refresh();
+            }
+            Action::PlugInTab(tab) => {
+                let changed = self.state.plugin_tab != tab;
+                self.state.plugin_tab = tab;
+                self.refresh();
+                if changed && tab == skyward_plugin::Tab::Store.index() {
+                    return vec![Effect::FetchCatalog];
+                }
+            }
+            Action::PlugInView(index) => {
+                // Take what is already known of the installed plug-ins into
+                // the lists before a row is read from either of them.
+                self.mark_store_installed();
+                let tab = skyward_plugin::Tab::from_index(self.state.plugin_tab);
+                let shown = skyward_plugin::visible(tab, &self.state.plugin_search, &self.state.store, &self.state.plugins);
+                if tab == skyward_plugin::Tab::Store {
+                    // The store's list holds words and a screenshot; the
+                    // detail page reads it while the download runs apart
+                    // from the UI's own loop.
+                    let Some(offer) = shown.get(index).cloned() else {
+                        return Vec::new();
+                    };
+                    self.state.plugin_detail = Some(offer.clone());
+                    let url = skyward_plugin::screenshot_url(&offer.screenshot);
+                    self.state.plugin_shot = if url.is_empty() {
+                        None
+                    } else {
+                        Some((url.clone(), PlugInShot::Loading))
+                    };
+                    self.open(Screen::PlugInDetail);
+                    self.refresh();
+                    // Look on the phone first, so the button says Uninstall
+                    // the moment the page opens for an installed plug-in.
+                    let mut effects = vec![Effect::CheckPlugInInstalled { id: offer.id.clone() }];
+                    if !url.is_empty() {
+                        effects.push(Effect::FetchScreenshot { url });
+                    }
+                    // The detail page's words come from the plug-in's own
+                    // `plugin.json`, not from the store's catalogue.
+                    if !offer.manifest_url.is_empty() {
+                        effects.push(Effect::FetchManifest { id: offer.id.clone(), url: offer.manifest_url.clone() });
+                    }
+                    return effects;
+                }
+                let path = shown.get(index).and_then(|p| p.runtime_path());
+                match path.map(|at| crate::plugin_runtime::load(&at)) {
+                    Some(Ok(())) => {
+                        self.open(Screen::PlugInRuntime);
+                        return self.arrive_at(Screen::PlugInRuntime);
+                    }
+                    Some(Err(why)) => self.say(&why, now),
+                    None => self.say(l.pick(texts::plugin::NOT_READY), now),
+                }
+            }
+            Action::PlugInInstall => {
+                let Some(offer) = self.state.plugin_detail.clone() else {
+                    return Vec::new();
+                };
+                if self.state.plugin_install.is_some() || offer.installed || !skyward_plugin::safe_id(&offer.id)
+                    || offer.install_url.is_empty() || offer.package_size == 0 || offer.package_sha256.is_empty()
+                {
+                    self.say(l.pick(texts::plugin::INSTALL_INVALID), now);
+                    return Vec::new();
+                }
+                self.plugin_install_progress(0);
+                return vec![Effect::InstallPlugIn {
+                    id: offer.id,
+                    url: offer.install_url,
+                    size: offer.package_size,
+                    sha256: offer.package_sha256,
+                }];
+            }
+            Action::PlugInUninstall => {
+                let Some(offer) = self.state.plugin_detail.clone() else {
+                    return Vec::new();
+                };
+                if !offer.installed || !skyward_plugin::safe_id(&offer.id) {
+                    return Vec::new();
+                }
+                return vec![Effect::UninstallPlugIn { id: offer.id }];
+            }
             Action::OpenData => return self.open_data(),
             Action::Skip => {
                 if self.stack.len() > self.min_stack() {
@@ -677,6 +767,7 @@ impl App {
     pub(super) fn typing(&mut self) -> Option<&mut Line> {
         Some(match self.screen() {
             Screen::Search => &mut self.state.search,
+            Screen::PlugIn => &mut self.state.plugin_search,
             Screen::Editor => return self.state.editor.as_mut().and_then(Editor::bar_field),
             Screen::Rename | Screen::NewFolder | Screen::NewFile => &mut self.state.new_name,
             Screen::WlanPassword => &mut self.state.password,
@@ -829,6 +920,7 @@ impl App {
                         }
                     }
                 }
+                Screen::PlugIn | Screen::PlugInLocked | Screen::PlugInRuntime | Screen::PlugInDetail => {}
                 other => unreachable!("{other:?} shows no keyboard"),
             },
         }
@@ -1001,6 +1093,209 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::testing::*;
+
+    #[test]
+    fn the_home_page_opens_the_plug_in_page_above_advanced() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.data = Data::Open;
+        let hits = app.frame(&f, &i).hits.clone();
+        let plug = hits.iter().find(|h| h.action == Action::Open(Screen::PlugIn)).expect("a plug-in row").rect;
+        let advanced = hits.iter().find(|h| h.action == Action::Open(Screen::Advanced)).expect("an advanced row").rect;
+        assert!(plug.y + plug.h <= advanced.y, "the plug-in row sits above Advanced");
+        tap_at(&mut app, &f, &i, Action::Open(Screen::PlugIn), 1000);
+        assert_eq!(app.screen(), Screen::PlugIn);
+    }
+
+    #[test]
+    fn the_home_page_sends_a_locked_phone_to_the_plug_in_notice() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        assert!(!app.state.data.storage_open());
+        let hits = app.frame(&f, &i).hits.clone();
+        assert!(hits.iter().any(|h| h.action == Action::Open(Screen::PlugInLocked)), "the row opens the notice");
+        tap_at(&mut app, &f, &i, Action::Open(Screen::PlugInLocked), 1000);
+        assert_eq!(app.screen(), Screen::PlugInLocked);
+        tap(&mut app, &f, &i, Action::Open(Screen::Decrypt));
+        assert_eq!(app.screen(), Screen::Decrypt);
+    }
+
+    #[test]
+    fn the_plug_in_page_takes_a_search_and_a_tab() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::PlugIn, W, H, PPD);
+        tap(&mut app, &f, &i, Action::PlugInSearch);
+        assert!(app.state.plugin_focused, "the field takes the keyboard");
+        tap(&mut app, &f, &i, Action::Type(Cap::Char('f')));
+        assert_eq!(app.state.plugin_search, "f");
+        tap(&mut app, &f, &i, Action::PlugInTab(1));
+        assert_eq!(app.state.plugin_tab, 1, "the installed list is chosen");
+        tap(&mut app, &f, &i, Action::ClearPlugInSearch);
+        assert!(app.state.plugin_search.is_empty());
+    }
+
+    #[test]
+    fn the_store_tab_fetches_the_list_and_draws_what_it_brought() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.data = Data::Open;
+        let opening = tap(&mut app, &f, &i, Action::Open(Screen::PlugIn));
+        assert!(opening.contains(&Effect::FetchCatalog), "opening on the store tab asks for the list");
+
+        tap(&mut app, &f, &i, Action::PlugInTab(1));
+        assert!(app.act(Action::PlugInTab(1), 1000).is_empty(), "staying on a tab asks nothing");
+        assert_eq!(app.act(Action::PlugInTab(0), 1000), vec![Effect::FetchCatalog]);
+
+        let offers = skyward_plugin::parse_catalog(
+            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+            "en",
+        )
+        .unwrap();
+        app.set_store(offers);
+        let rows = skyward_plugin::visible(skyward_plugin::Tab::Store, "", &app.state.store, &app.state.plugins);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Skyward Mirror");
+        assert!(app.frame(&f, &i).hits.len() > 2, "the offer is a tappable row");
+    }
+
+    #[test]
+    fn a_store_offer_opens_its_details_and_waits_for_the_screenshot_off_the_loop() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.data = Data::Open;
+        tap(&mut app, &f, &i, Action::Open(Screen::PlugIn));
+        let offers = skyward_plugin::parse_catalog(
+            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"shots/mirror.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+            "en",
+        )
+        .unwrap();
+        app.set_store(offers);
+
+        let fx = app.act(Action::PlugInView(0), 1000);
+        let url = skyward_plugin::screenshot_url("shots/mirror.png");
+        assert_eq!(
+            fx,
+            vec![
+                Effect::CheckPlugInInstalled { id: "mirror".into() },
+                Effect::FetchScreenshot { url: url.clone() },
+                Effect::FetchManifest { id: "mirror".into(), url: "https://example.test/manifest.json".into() },
+            ]
+        );
+        assert_eq!(app.screen(), Screen::PlugInDetail);
+        let detail = app.state.plugin_detail.as_ref().expect("the offer is shown");
+        assert_eq!(detail.version, "1.2.3");
+        assert_eq!(detail.manifest_words, None);
+        assert_eq!(app.state.plugin_shot.as_ref().unwrap().1, PlugInShot::Loading);
+
+        // The plug-in's own manifest fills the page's words when it arrives.
+        let words = skyward_plugin::ManifestWords {
+            summary: "Remote summary".into(),
+            description: "Remote description".into(),
+            permissions: vec!["display".into(), "network".into()],
+        };
+        app.set_plugin_manifest("mirror", words.clone());
+        assert_eq!(app.state.plugin_detail.as_ref().unwrap().manifest_words, Some(words.clone()));
+        assert_eq!(app.state.store[0].manifest_words, Some(words));
+
+        // An answer for another plug-in, or one that failed, cannot draw
+        // on this page; the failed one leaves the default picture showing.
+        app.set_plugin_shot("https://example.test/other.png".into(), Ok(vec![1, 2, 3]));
+        assert_eq!(app.state.plugin_shot.as_ref().unwrap().1, PlugInShot::Loading);
+        app.set_plugin_shot(url.clone(), Err("404".into()));
+        assert_eq!(app.state.plugin_shot.as_ref().unwrap().1, PlugInShot::Missing);
+        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::PlugInInstall));
+
+        app.set_plugin_shot(url.clone(), Ok(vec![4, 5, 6]));
+        assert_eq!(app.state.plugin_shot.as_ref().unwrap().1, PlugInShot::Ready(vec![4, 5, 6]));
+        app.act(Action::Back, 1000);
+        assert_eq!(app.screen(), Screen::PlugIn);
+        assert!(app.state.plugin_detail.is_none());
+        assert!(app.state.plugin_shot.is_none());
+    }
+
+    /// Looking on the phone as the detail page opens decides the button:
+    /// an installed offer gets Uninstall, and tapping it asks only for the
+    /// folder to be taken away.
+    #[test]
+    fn an_installed_store_offer_opens_with_an_uninstall_button() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.data = Data::Open;
+        app.set_store(
+            skyward_plugin::parse_catalog(
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+                "en",
+            )
+            .unwrap(),
+        );
+        let fx = app.act(Action::PlugInView(0), 1000);
+        assert_eq!(
+            fx,
+            vec![
+                Effect::CheckPlugInInstalled { id: "mirror".into() },
+                Effect::FetchScreenshot { url: skyward_plugin::screenshot_url("default.png") },
+                Effect::FetchManifest { id: "mirror".into(), url: "https://example.test/manifest.json".into() },
+            ],
+            "the page checks the phone before it draws a button"
+        );
+        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::PlugInInstall), "Install until the phone answers");
+
+        app.set_plugin_installed("mirror", true);
+        assert!(app.state.plugin_detail.as_ref().unwrap().installed);
+        assert!(app.state.store[0].installed, "the store list follows the answer");
+        assert_eq!(app.state.plugins.len(), 1, "and so does the installed list");
+        let hits = app.frame(&f, &i).hits.clone();
+        assert!(hits.iter().any(|h| h.action == Action::PlugInUninstall));
+        assert!(hits.iter().all(|h| h.action != Action::PlugInInstall));
+        assert_eq!(app.act(Action::PlugInUninstall, 1000), vec![Effect::UninstallPlugIn { id: "mirror".into() }]);
+
+        // The folder gone, the button offers the install again.
+        app.set_plugin_installed("mirror", false);
+        assert!(app.frame(&f, &i).hits.iter().any(|h| h.action == Action::PlugInInstall));
+    }
+
+    #[test]
+    fn installing_a_store_offer_reports_progress_and_then_offers_uninstall() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.state.data = Data::Open;
+        app.set_store(
+            skyward_plugin::parse_catalog(
+                br#"{"schema":1,"plugins":[{"id":"sample","name":"Sample","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/sample.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"tools","summary":"Sample."}]}"#,
+                "en",
+            )
+            .unwrap(),
+        );
+        app.act(Action::PlugInView(0), 1000);
+        assert_eq!(app.screen(), Screen::PlugInDetail);
+
+        let asked = app.act(Action::PlugInInstall, 1000);
+        assert_eq!(
+            asked,
+            vec![Effect::InstallPlugIn {
+                id: "sample".into(),
+                url: "https://example.test/sample.zip".into(),
+                size: 1234,
+                sha256: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            }],
+            "the install asks for the package the store described"
+        );
+        assert!(app.state.plugin_install.is_some());
+        assert!(app.frame(&f, &i).hits.iter().all(|h| h.action != Action::PlugInInstall), "the button shows progress, not a second install");
+
+        app.plugin_install_progress(42);
+        assert_eq!(app.state.plugin_install, Some(PlugInInstall::Downloading { percent: 42 }));
+        app.plugin_install_done("sample", None, 2000);
+        assert!(app.state.plugin_install.is_none(), "the progress ends with the install");
+
+        let mut installed = app.state.store[0].clone();
+        installed.installed = true;
+        app.set_plugins(vec![installed]);
+        assert!(app.state.plugin_detail.as_ref().unwrap().installed);
+        assert_eq!(app.act(Action::PlugInUninstall, 3000), vec![Effect::UninstallPlugIn { id: "sample".into() }]);
+        app.plugin_uninstall_done("sample", None, 4000);
+        assert!(!app.state.plugin_detail.as_ref().unwrap().installed);
+    }
 
     #[test]
     fn search_finds_by_pinyin_typed_on_its_own_keyboard() {

@@ -606,6 +606,39 @@ wipe = "データを消去"
 relabel = "SELinux コンテキストを修復"
 filesystems = "ファイルシステム"
 
+plug_in = "プラグイン"
+
+[plugin]
+hint = "プラグインを検索"
+store = "ストア"
+installed = "インストール済み"
+view = "表示"
+none = "プラグインが見つかりません"
+not_ready = "このビルドではプラグインの詳細は利用できません"
+version = "Version {version}"
+permissions = "権限: {permissions}"
+no_permissions = "権限: なし"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "プラグインの説明を読み込み中…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "実行中のプラグインはありません"
+[plugin_locked]
+title = "データが復号されていません"
+note = "プラグインには端末の内部ストレージが必要です。まず「復号」ページで data パーティションを開いてください。"
+go = "復号へ移動"
+
 [home]
 tap_to_see_why = "タップして原因を表示"
 no_second_system = "セカンドシステムなし"

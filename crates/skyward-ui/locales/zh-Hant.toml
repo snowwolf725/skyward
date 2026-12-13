@@ -606,6 +606,39 @@ wipe = "清除資料"
 relabel = "修復 SELinux 上下文"
 filesystems = "檔案系統"
 
+plug_in = "外掛"
+
+[plugin]
+hint = "搜尋外掛"
+store = "商店"
+installed = "已安裝"
+view = "查看"
+none = "找不到外掛"
+not_ready = "此版本暫不提供外掛詳情"
+version = "版本 {version}"
+permissions = "權限：{permissions}"
+no_permissions = "權限：無"
+screenshot = "截圖"
+description = "描述"
+loading_shot = "正在載入截圖…"
+loading_manifest = "正在載入外掛描述…"
+no_shot = "沒有可用的截圖"
+install = "安裝"
+uninstall = "解除安裝"
+install_invalid = "商店沒有提供這個外掛的安裝資訊"
+installed_ok = "外掛已安裝"
+uninstalled_ok = "外掛已解除安裝"
+install_failed = "安裝失敗：{why}"
+uninstall_failed = "解除安裝失敗：{why}"
+install_progress = "正在安裝 {percent}%"
+
+
+runtime_empty = "沒有正在執行的外掛"
+[plugin_locked]
+title = "資料尚未解密"
+note = "外掛需要讀取手機內部儲存空間，請先到解密頁面完成 data 分區解密。"
+go = "前往解密"
+
 [home]
 tap_to_see_why = "點按查看原因"
 no_second_system = "未安裝第二系統"

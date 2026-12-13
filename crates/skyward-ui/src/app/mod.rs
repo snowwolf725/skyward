@@ -89,6 +89,20 @@ pub use update::*;
 pub use wipe::*;
 pub use wlan::*;
 
+/// How far the store's screenshot for the detail page has come.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlugInShot {
+    Loading,
+    Ready(Vec<u8>),
+    Missing,
+}
+
+/// How far the store's install of the plug-in on the detail page has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlugInInstall {
+    Downloading { percent: u8 },
+}
+
 /// The pages of the recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -129,6 +143,15 @@ pub enum Screen {
     BackupJob,
     /// Tools for the experienced: files, a terminal, the logs.
     Advanced,
+    /// The plug-in manager: a store of plug-ins and the ones installed.
+    PlugIn,
+    /// Why the plug-in manager waits for the data partition to be decrypted.
+    PlugInLocked,
+    /// The page drawn by a plug-in's own `payload` library.
+    PlugInRuntime,
+    /// The store's words about one plug-in: version, screenshot and
+    /// description, with the button that would install it.
+    PlugInDetail,
     Files,
     /// One file, and what can be done with it.
     FileInfo,
@@ -266,6 +289,18 @@ pub enum Confirm {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Open(Screen),
+    /// Focus the plug-in page's search field.
+    PlugInSearch,
+    /// Empty the plug-in page's search field.
+    ClearPlugInSearch,
+    /// Choose the plug-in store or the installed list.
+    PlugInTab(usize),
+    /// Open the details of the plug-in at this place in the list.
+    PlugInView(usize),
+    /// Ask the store to install the plug-in whose details are shown.
+    PlugInInstall,
+    /// Take the plug-in whose details are shown away from the phone.
+    PlugInUninstall,
     /// Leave the decrypt page for the page it was opened from; the page
     /// the recovery started on, for the home page without keeping it
     /// behind.
@@ -565,6 +600,27 @@ pub enum Effect {
     Unmount(String),
     /// List the folder at this path for the file manager.
     ReadDir(String),
+    /// Read the plug-ins installed under the phone's shared storage,
+    /// telling what was found with [`App::set_plugins`].
+    ReadPlugins,
+    /// Look on the phone for this store plug-in's folder before its detail
+    /// page chooses an Install or Uninstall button, telling with
+    /// [`App::set_plugin_installed`].
+    CheckPlugInInstalled { id: String },
+    /// Download the plug-in store's catalogue, telling what was found with
+    /// [`App::set_store`].
+    FetchCatalog,
+    /// Download a plug-in's screenshot in the background, telling what was
+    /// found with [`App::set_plugin_shot`].
+    FetchScreenshot { url: String },
+    /// Download a plug-in's own `plugin.json`, telling the summary and
+    /// description in the chosen language with [`App::set_plugin_manifest`].
+    FetchManifest { id: String, url: String },
+    /// Download and unpack a plug-in's package, checked against the size
+    /// and SHA-256 the store gave.
+    InstallPlugIn { id: String, url: String, size: u64, sha256: String },
+    /// Remove an installed plug-in's folder.
+    UninstallPlugIn { id: String },
     /// List the folder at this path from the top of a place, to choose a
     /// file to install in, telling what it holds with [`App::set_place`].
     ReadPlace(Place, String),
@@ -1321,6 +1377,9 @@ pub struct App {
     /// the decrypt page's grid, is wiped from it.
     pattern_wipe: Option<u64>,
     drag: Drag,
+    /// The finger a plug-in holds, from where it landed inside its page
+    /// until it lifts: a press on the `<` above it never becomes one.
+    plugin_touch: Option<u32>,
     /// The field the finger `drag` follows came down on, as the page
     /// showed its text then.
     field: Option<widgets::TextBox>,
@@ -1462,6 +1521,7 @@ impl App {
             toast: None,
             pattern_wipe: None,
             drag: Drag::Idle,
+            plugin_touch: None,
             field: None,
             finger: None,
             key_holds: Vec::new(),
@@ -1898,6 +1958,166 @@ impl App {
             self.state.lang = lang;
         }
         self.refresh();
+    }
+
+    /// The runtime read the plug-ins installed in shared storage.
+    pub fn set_plugins(&mut self, plugins: Vec<skyward_plugin::Entry>) {
+        self.state.plugins = plugins;
+        let installed: Vec<&str> = self.state.plugins.iter().map(|p| p.id.as_str()).collect();
+        if let Some(detail) = &mut self.state.plugin_detail {
+            detail.installed = installed.contains(&detail.id.as_str());
+        }
+        for offer in &mut self.state.store {
+            offer.installed = installed.contains(&offer.id.as_str());
+        }
+        self.refresh();
+    }
+
+    /// The store answered: draw the offers it listed.
+    pub fn set_store(&mut self, store: Vec<skyward_plugin::Entry>) {
+        self.state.store = store;
+        self.mark_store_installed();
+        self.refresh();
+    }
+
+    /// What looking on the phone found for this store plug-in. Its detail
+    /// page's button, the store list and the installed list all follow the
+    /// answer, so an Uninstall is offered as the page opens.
+    pub fn set_plugin_installed(&mut self, id: &str, installed: bool) {
+        if let Some(detail) = &mut self.state.plugin_detail
+            && detail.id == id
+        {
+            detail.installed = installed;
+        }
+        for offer in &mut self.state.store {
+            if offer.id == id {
+                offer.installed = installed;
+            }
+        }
+        if !installed {
+            self.state.plugins.retain(|p| p.id != id);
+        } else if !self.state.plugins.iter().any(|p| p.id == id) {
+            let found = self
+                .state
+                .plugin_detail
+                .clone()
+                .or_else(|| self.state.store.iter().find(|e| e.id == id).cloned());
+            if let Some(mut entry) = found {
+                entry.installed = true;
+                self.state.plugins.push(entry);
+            }
+        } else if let Some(entry) = self.state.plugins.iter_mut().find(|p| p.id == id) {
+            entry.installed = true;
+        }
+        self.refresh();
+    }
+
+    /// The store's offer for this plug-in is installed after all.
+    fn mark_store_installed(&mut self) {
+        let installed: Vec<&str> = self.state.plugins.iter().map(|p| p.id.as_str()).collect();
+        for offer in &mut self.state.store {
+            offer.installed = installed.contains(&offer.id.as_str());
+        }
+        if let Some(detail) = &mut self.state.plugin_detail {
+            detail.installed = installed.contains(&detail.id.as_str());
+        }
+    }
+
+    /// The store could not be read: say why, keeping the last list.
+    pub fn catalog_failed(&mut self, why: &str, now: u64) {
+        self.say(why, now);
+    }
+
+    /// The screenshot the detail page asked for came back, or could not be
+    /// read. An older answer for another plug-in is passed over.
+    pub fn set_plugin_shot(&mut self, url: String, answer: Result<Vec<u8>, String>) {
+        let wanted = self.state.plugin_shot.as_ref().is_some_and(|(named, _)| named == &url);
+        if !wanted {
+            return;
+        }
+        self.state.plugin_shot = Some((url, match answer {
+            Ok(bytes) if !bytes.is_empty() => PlugInShot::Ready(bytes),
+            _ => PlugInShot::Missing,
+        }));
+        self.refresh();
+    }
+
+    /// The plug-in's own `plugin.json` came back: its words in the chosen
+    /// language fill the detail page and the store's row.
+    pub fn set_plugin_manifest(&mut self, id: &str, words: skyward_plugin::ManifestWords) {
+        if let Some(detail) = &mut self.state.plugin_detail
+            && detail.id == id
+        {
+            detail.manifest_words = Some(words.clone());
+        }
+        for offer in &mut self.state.store {
+            if offer.id == id {
+                offer.manifest_words = Some(words.clone());
+            }
+        }
+        for plugin in &mut self.state.plugins {
+            if plugin.id == id {
+                plugin.manifest_words = Some(words.clone());
+            }
+        }
+        self.refresh();
+    }
+
+    /// The package is coming in: the detail page's button shows how far.
+    pub fn plugin_install_progress(&mut self, percent: u8) {
+        self.state.plugin_install = Some(PlugInInstall::Downloading { percent });
+        self.refresh();
+    }
+
+    /// An install or uninstall ended. The button becomes Uninstall only
+    /// once the plug-in is really on the phone.
+    pub fn plugin_install_done(&mut self, id: &str, why: Option<&str>, now: u64) {
+        self.plugin_task_done(id, why.is_none(), why, now, false);
+    }
+
+    /// The uninstall ended, with the same rule for the button.
+    pub fn plugin_uninstall_done(&mut self, id: &str, why: Option<&str>, now: u64) {
+        self.plugin_task_done(id, why.is_none(), why, now, true);
+    }
+
+    /// Shared bookkeeping for both tasks. `failed` says whether the
+    /// plug-in is now absent; `uninstalling` picks the words to say.
+    fn plugin_task_done(&mut self, id: &str, okay: bool, why: Option<&str>, now: u64, uninstalling: bool) {
+        if !uninstalling {
+            self.state.plugin_install = None;
+        }
+        let l = self.state.lang;
+        let note = match (okay, uninstalling) {
+            (true, true) => l.pick(texts::plugin::UNINSTALLED_OK).to_string(),
+            (true, false) => l.pick(texts::plugin::INSTALLED_OK).to_string(),
+            (false, true) => texts::plugin::uninstall_failed(l, why.unwrap_or("")),
+            (false, false) => texts::plugin::install_failed(l, why.unwrap_or("")),
+        };
+        self.say(&note, now);
+        if okay {
+            if uninstalling {
+                self.state.plugins.retain(|p| p.id != id);
+            } else if !self.state.plugins.iter().any(|p| p.id == id) {
+                // The installed list is refreshed from the phone right
+                // after this; show the change now as well.
+                let added = self
+                    .state
+                    .plugin_detail
+                    .clone()
+                    .or_else(|| self.state.store.iter().find(|e| e.id == id).cloned());
+                if let Some(mut entry) = added {
+                    entry.installed = true;
+                    self.state.plugins.push(entry);
+                }
+            }
+            if let Some(detail) = &mut self.state.plugin_detail
+                && detail.id == id
+            {
+                detail.installed = !uninstalling;
+            }
+            self.mark_store_installed();
+            self.refresh();
+        }
     }
 
     /// The page's readings changed (battery, storage): render it again.

@@ -611,6 +611,39 @@ wipe = "Daten löschen"
 relabel = "SELinux-Kontexte reparieren"
 filesystems = "Dateisysteme"
 
+plug_in = "Plug-in"
+
+[plugin]
+hint = "Plug-ins suchen"
+store = "Geschaeft"
+installed = "Installiert"
+view = "Ansehen"
+none = "Keine Plug-ins gefunden"
+not_ready = "Details zu Plug-ins sind in diesem Build nicht verfuegbar"
+version = "Version {version}"
+permissions = "Berechtigungen: {permissions}"
+no_permissions = "Berechtigungen: keine"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Pluginbeschreibung wird geladen…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Es läuft kein Plug-in"
+[plugin_locked]
+title = "Daten nicht entschlüsselt"
+note = "Plug-ins brauchen den internen Speicher des Telefons. Öffne zuerst die Datenpartition auf der Seite „Entschlüsseln“."
+go = "Zum Entschlüsseln"
+
 [home]
 tap_to_see_why = "Für Details tippen"
 no_second_system = "Kein Zweitsystem"

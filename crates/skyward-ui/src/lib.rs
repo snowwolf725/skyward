@@ -15,6 +15,8 @@ pub mod lang;
 pub mod line;
 pub mod motion;
 pub mod pages;
+pub mod plugin_net;
+pub mod plugin_runtime;
 pub mod search;
 pub mod settings;
 pub mod slots;

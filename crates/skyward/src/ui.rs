@@ -1,4 +1,5 @@
 use crate::backup;
+use crate::catalog;
 use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::haptics::Haptics;
@@ -6,6 +7,8 @@ use crate::relabel;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
 use crate::partwork;
+use crate::plugin_install;
+use crate::plugin_manifest;
 use crate::pty;
 use crate::readings::{Reading, Readings};
 use crate::secure;
@@ -43,6 +46,7 @@ use skyward_ui::app::{
     Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
+use skyward_ui::plugin_net;
 use skyward_ui::settings::{Keeper, Kept};
 use skyward_ui::surface::kms::KmsSurface;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
@@ -1383,6 +1387,18 @@ struct Pages<'a> {
     /// scans: those kept that hide their names.
     named: Vec<Vec<u8>>,
     scanned_at: Instant,
+    /// Asking the plug-in store for its list of offers.
+    cataloger: Option<catalog::Worker>,
+    /// Screenshots being fetched for plug-in detail pages, off the UI loop.
+    shots: Vec<catalog::Worker>,
+    /// Plug-in descriptions being fetched for detail pages, off the UI loop.
+    manifests: Vec<plugin_manifest::Worker>,
+    /// Downloading and unpacking a plug-in package off the UI loop.
+    plugin_installer: Option<plugin_install::Worker>,
+    /// An uninstall already asked for, until its folder is gone.
+    uninstalling: Option<String>,
+    /// Effects the worker threads told about since the last input.
+    queued: VecDeque<Effect>,
     /// Asking the update server, and downloading the full package.
     checker: Option<updates::Worker>,
     downloader: Option<updates::Worker>,
@@ -1650,6 +1666,12 @@ impl<'a> Pages<'a> {
             wlan: None,
             named: Vec::new(),
             scanned_at: Instant::now(),
+            cataloger: None,
+            shots: Vec::new(),
+            manifests: Vec::new(),
+            plugin_installer: None,
+            uninstalling: None,
+            queued: VecDeque::new(),
             checker: None,
             downloader: None,
             skyward_checker: None,
@@ -1665,6 +1687,9 @@ impl<'a> Pages<'a> {
     /// start left under way, and bring the port and the WLAN to where the
     /// pages start from.
     fn begin(&mut self) -> Result<()> {
+        // The plug-ins ask the network through this channel, whose wake
+        // pipe the loop listens to from the first turn on.
+        plugin_net::start(self.servers.clone())?;
         let cfg = self.cfg;
         match &self.request.work {
             Work::WipeData { reformat } => {
@@ -1863,6 +1888,11 @@ impl<'a> Pages<'a> {
         self.systems_told(now)?;
         self.wlan_told(now)?;
         self.keep_settings(now)?;
+        self.catalog_told(now);
+        self.plugin_net_told();
+        self.shots_told()?;
+        self.manifest_told(now);
+        self.plugin_install_told(now)?;
         self.updates_told(now)?;
         self.skyward_told(now)?;
         self.decrypt_told(now)?;
@@ -2057,6 +2087,21 @@ impl<'a> Pages<'a> {
         if let Some(w) = &self.wlan {
             fds.push(w.fd());
         }
+        if let Some(c) = &self.cataloger {
+            fds.push(c.fd());
+        }
+        for shot in &self.shots {
+            fds.push(shot.fd());
+        }
+        for manifest in &self.manifests {
+            fds.push(manifest.fd());
+        }
+        if let Some(p) = &self.plugin_installer {
+            fds.push(p.fd());
+        }
+        if let Some(fd) = plugin_net::fd() {
+            fds.push(fd);
+        }
         if let Some(c) = &self.checker {
             fds.push(c.fd());
         }
@@ -2091,6 +2136,10 @@ impl<'a> Pages<'a> {
             || self.merger.is_some()
             || self.decryptor.is_some()
             || self.part_worker.is_some()
+            || self.cataloger.is_some()
+            || plugin_net::busy()
+            || !self.shots.is_empty()
+            || !self.manifests.is_empty()
             || self.checker.is_some()
             || self.downloader.is_some()
             || self.skyward_checker.is_some()
@@ -2560,6 +2609,103 @@ impl Pages<'_> {
         Ok(())
     }
 
+    /// What asking the plug-in store told: the offers to draw, or why
+    /// nothing could be read.
+    fn catalog_told(&mut self, now: u64) {
+        let told = self.cataloger.as_ref().map(catalog::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                catalog::Event::Loaded(answer) => {
+                    match answer {
+                        Ok(offers) => self.app.set_store(offers),
+                        Err(why) => self.app.catalog_failed(&why, now),
+                    }
+                    ended = true;
+                }
+                catalog::Event::Shot { .. } => {}
+            }
+        }
+        if ended {
+            self.cataloger = None;
+        }
+    }
+
+    /// What a plug-in's GET told: its answer is kept for the plug-in's
+    /// next render, and the page is drawn again so that render happens.
+    fn plugin_net_told(&mut self) {
+        if plugin_net::told() {
+            self.app.redraw();
+        }
+    }
+
+    /// What the screenshot workers told: the picture for the detail page,
+    /// or why the store did not have it. The page shows its default tile.
+    fn shots_told(&mut self) -> Result<()> {
+        for ev in self.shots.iter().flat_map(catalog::Worker::events) {
+            match ev {
+                catalog::Event::Shot { key, answer } => match answer {
+                    Ok(bytes) => self.app.set_plugin_shot(key, Ok(bytes)),
+                    Err(why) => {
+                        skyward_sys::kmsg(&format!("plug-in screenshot {key}: {why}"))?;
+                        self.app.set_plugin_shot(key, Err(why));
+                    }
+                },
+                catalog::Event::Loaded(_) => {}
+            }
+        }
+        self.shots.retain(|shot| !catalog::Worker::ended(shot));
+        Ok(())
+    }
+
+    /// What the plug-in manifest workers told: the words a plug-in's own
+    /// `plugin.json` holds in the language the user chose.
+    fn manifest_told(&mut self, now: u64) {
+        for event in self.manifests.iter().flat_map(plugin_manifest::Worker::events) {
+            match event {
+                plugin_manifest::Event::Loaded { id, answer } => match answer {
+                    Ok(words) => self.app.set_plugin_manifest(&id, words),
+                    Err(why) => self.app.catalog_failed(&format!("plug-in {id} manifest: {why}"), now),
+                },
+            }
+        }
+        self.manifests.retain(|worker| !plugin_manifest::Worker::ended(worker));
+    }
+
+    /// What the plug-in installer told: how far the package came, and
+    /// whether it is now unpacked on the phone.
+    fn plugin_install_told(&mut self, now: u64) -> Result<()> {
+        let Some(worker) = &self.plugin_installer else {
+            return Ok(());
+        };
+        let wanted = worker.id().to_string();
+        let told = worker.events();
+        let mut ended = false;
+        for event in told {
+            match event {
+                plugin_install::Event::Progress { id, done, total } if id == wanted => {
+                    let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0).min(100) as u8;
+                    self.app.plugin_install_progress(percent);
+                }
+                plugin_install::Event::Done { id, result } if id == wanted => {
+                    let why = result.err();
+                    self.app.plugin_install_done(&id, why.as_deref(), now);
+                    ended = true;
+                    // The installed list and the button both follow what
+                    // is now on the phone, not what the store said.
+                    if why.is_none() {
+                        self.queued.push_back(Effect::ReadPlugins);
+                    }
+                }
+                plugin_install::Event::Progress { .. } | plugin_install::Event::Done { .. } => {}
+            }
+        }
+        if ended {
+            self.plugin_installer = None;
+        }
+        Ok(())
+    }
+
     /// What asking the update server, and downloading the system's full
     /// package, told.
     fn updates_told(&mut self, now: u64) -> Result<()> {
@@ -2822,7 +2968,8 @@ impl Pages<'_> {
     /// Do what the pages ask for, in the order they ask; what they ask for
     /// in answer to the work done goes on after it.
     fn carry_out(&mut self, effects: Vec<Effect>, now: u64) -> Result<()> {
-        let mut queue = VecDeque::from(effects);
+        let mut queue = std::mem::take(&mut self.queued);
+        queue.extend(effects);
         while let Some(fx) = queue.pop_front() {
             eprintln!("effect {fx:?}");
             queue.extend(self.effect(fx, now)?);
@@ -2928,6 +3075,65 @@ impl Pages<'_> {
                 self.decryptor = Some(Decryptor::start(job)?);
             }
             Effect::ReadDir(folder) => list(&mut self.app, folder)?,
+            Effect::ReadPlugins => {
+                let root = Path::new(skyward_crypto::data::SDCARD).join("skyward").join("plugins");
+                let locale = skyward_plugin::locale_for(self.app.state.lang.tag());
+                self.app.set_plugins(skyward_plugin::discover(&root, locale));
+            }
+            // The detail page asks whether its own plug-in is on the phone
+            // before it draws a button. The folder itself is the answer:
+            // it is exactly what an Uninstall takes away.
+            Effect::CheckPlugInInstalled { id } => {
+                let root = Path::new(skyward_crypto::data::SDCARD).join("skyward").join("plugins");
+                let there = skyward_plugin::safe_id(&id) && root.join(&id).is_dir();
+                self.app.set_plugin_installed(&id, there);
+            }
+            // A second ask while one is on its way needs no thread of its
+            // own; the list coming back answers both.
+            Effect::FetchCatalog if self.cataloger.is_none() => {
+                let locale = skyward_plugin::locale_for(self.app.state.lang.tag()).to_string();
+                self.cataloger = Some(catalog::Worker::start(self.servers.clone(), locale)?);
+            }
+            Effect::FetchCatalog => {}
+            // One screenshot at a time for each URL. A previous, slower
+            // answer has no page to draw on once another is opened.
+            Effect::FetchScreenshot { url } if self.shots.iter().any(|w| w.shot() == Some(url.as_str())) => {}
+            Effect::FetchScreenshot { url } => {
+                if self.shots.len() >= 2 {
+                    self.shots.remove(0);
+                }
+                self.shots.push(catalog::Worker::start_shot(self.servers.clone(), url)?);
+            }
+            // One manifest at a time for each plug-in; the page shows
+            // its loading words until this answer comes back.
+            Effect::FetchManifest { id, url: _ } if self.manifests.iter().any(|w| w.id() == id) => {}
+            Effect::FetchManifest { id, url } => {
+                if self.manifests.len() >= 2 {
+                    self.manifests.remove(0);
+                }
+                let locale = skyward_plugin::locale_for(self.app.state.lang.tag()).to_string();
+                self.manifests.push(plugin_manifest::Worker::start(self.servers.clone(), id, url, locale)?);
+            }
+            Effect::InstallPlugIn { id, url, size, sha256 } => {
+                ensure!(self.plugin_installer.is_none(), "a plug-in is being installed already");
+                ensure!(skyward_plugin::safe_id(&id), "the store gave an unsafe plug-in id");
+                let root = Path::new(skyward_crypto::data::SDCARD).join("skyward").join("plugins");
+                self.plugin_installer =
+                    Some(plugin_install::Worker::start(self.servers.clone(), id, url, size, sha256, root)?);
+            }
+            Effect::UninstallPlugIn { id } => {
+                if self.uninstalling.is_some() {
+                    return Ok(Vec::new());
+                }
+                ensure!(skyward_plugin::safe_id(&id), "the plug-in gave an unsafe id");
+                self.uninstalling = Some(id.clone());
+                let root = Path::new(skyward_crypto::data::SDCARD).join("skyward").join("plugins");
+                let removed = plugin_install::uninstall(&root, &id).map_err(|e| format!("{e:#}"));
+                self.uninstalling = None;
+                let why = removed.err();
+                self.app.plugin_uninstall_done(&id, why.as_deref(), now);
+                return Ok(if why.is_none() { vec![Effect::ReadPlugins] } else { Vec::new() });
+            }
             Effect::ReadPlace(place, folder) => list_place(&mut self.app, place, folder)?,
             Effect::Paste { op, paths, into, clash } => self.paste(op, paths, into, clash, now)?,
             Effect::Delete(paths) => {

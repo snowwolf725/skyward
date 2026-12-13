@@ -12,11 +12,12 @@ use skyward_net::release::{Release, Unanswered};
 use skyward_net::saved::{Saved, SavedNetworks, Secret};
 use skyward_net::supplicant::Security;
 use skyward_net::wlan::{Bands, Joined, Link, Network, Power, Stage as Joining, Traffic, Wlan};
+use skyward_plugin::{Color as PluginColor, Entry as PluginEntry, Icon as PluginIcon};
 use skyward_systems::{Named, Other, Overview, Who};
 use skyward_ui::app::{
     Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupField, BackupJob, BackupRefusal, Choice, Clip, Damage, Data, DownloadEnd,
     DownloadJob, EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, Install, ItemEnd, JobEnd,
-    Keep, Key, Keys, LeftOut, LeftOutWhy, LogSources, Missing, MountFailure, MountRow, Naming, Part, PartKind, PartStop, Pick, Place, Region, Screen,
+    Keep, Key, Keys, LeftOut, LeftOutWhy, LogSources, Missing, MountFailure, MountRow, Naming, Part, PartKind, PartStop, Pick, Place, PlugInShot, Region, Screen,
     SkywardEnd, SkywardJob, SkywardStage, Source, State,
     SystemChoice, SystemsWork, Target, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, TARGETS, listed,
 };
@@ -211,9 +212,48 @@ fn main() -> Result<()> {
     let info = nezha(&cfg);
     let pending = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info.clone() };
     let pattern = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
-    // Whole pages, the way a long screenshot shows them. The About page's
+    fn sample_plugins() -> Vec<PluginEntry> {
+    vec![
+        PluginEntry {
+            id: "sysinfo".into(),
+            name: "AERA SysInfo".into(),
+            detail: "Inspect live hardware, power, storage, boot, security, and device history data.".into(),
+            icon: PluginIcon::Info,
+            color: PluginColor::Blue,
+            installed: true,
+            payload: None,
+            dir: None,
+            version: "0.1.3".into(),
+            screenshot: String::new(),
+            manifest_url: String::new(),
+            install_url: String::new(),
+            package_size: 0,
+            package_sha256: String::new(),
+            manifest_words: None,
+        },
+        PluginEntry {
+            id: "browser".into(),
+            name: "Browser".into(),
+            detail: "Web".into(),
+            icon: PluginIcon::Globe,
+            color: PluginColor::Green,
+            installed: true,
+            payload: None,
+            dir: None,
+            version: String::new(),
+            screenshot: String::new(),
+            manifest_url: String::new(),
+            install_url: String::new(),
+            package_size: 0,
+            package_sha256: String::new(),
+            manifest_words: None,
+        },
+    ]
+}
+
+// Whole pages, the way a long screenshot shows them. The About page's
     // field is drawn only on screen, so it appears among the moments below.
-    let shots: [Shot; 12] = [
+    let shots: [Shot; 19] = [
         ("01-decrypt-dark", Screen::Decrypt, true, &info, pattern, &[0, 3, 4, 5, 8]),
         ("02-home-light", Screen::Home, false, &info, Data::Open, &[]),
         ("03-home-dark-update-pending", Screen::Home, true, &pending, Data::Open, &[]),
@@ -221,6 +261,13 @@ fn main() -> Result<()> {
         ("05-settings-dark", Screen::Settings, true, &info, Data::Open, &[]),
         ("06-reboot-dark", Screen::Reboot, true, &info, Data::Open, &[]),
         ("07-wipe-light", Screen::Wipe, false, &info, Data::Open, &[]),
+        ("08-plugin-light", Screen::PlugIn, false, &info, Data::Open, &[]),
+        ("08-plugin-installed-light", Screen::PlugIn, false, &info, Data::Open, &[]),
+        ("08-plugin-store-light", Screen::PlugIn, false, &info, Data::Open, &[]),
+        ("08-plugin-detail-light", Screen::PlugInDetail, false, &info, Data::Open, &[]),
+        ("08-plugin-detail-noshot-light", Screen::PlugInDetail, false, &info, Data::Open, &[]),
+        ("08-plugin-dark", Screen::PlugIn, true, &info, Data::Open, &[]),
+        ("08-plugin-locked-light", Screen::PlugInLocked, false, &info, Data::Closed, &[]),
         ("09-specs-light", Screen::Specs, false, &info, Data::Open, &[]),
         ("10-specs-dark", Screen::Specs, true, &info, Data::Open, &[]),
         ("11-install-light", Screen::Install, false, &info, Data::Open, &[]),
@@ -233,6 +280,43 @@ fn main() -> Result<()> {
         app.state.dark = dark;
         app.state.data = data;
         app.state.pattern = pattern.to_vec();
+        if name == "08-plugin-installed-light" {
+            app.state.plugins = sample_plugins();
+            app.state.plugin_tab = 1;
+        }
+        if name == "08-plugin-store-light" {
+            app.state.store = skyward_plugin::parse_catalog(
+                br#"{"schema":1,"plugins":[
+                    {"id":"mirror","name":"Skyward Mirror","version":"0.3.1","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Control Skyward Recovery from a browser over Wi-Fi or USB."},
+                    {"id":"settings-backup","name":"Skyward Settings Backup","version":"0.2.1","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/backup.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"backup","summary":"Back up Skyward Recovery preferences."},
+                    {"id":"browser","name":"Skyward Browser","version":"1.5.6","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/browser.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Browse the web directly in recovery."},
+                    {"id":"gallery","name":"Skyward Gallery","version":"1.0.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/gallery.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"multimedia","summary":"Browse photos and Skyward screenshots."},
+                    {"id":"doom","name":"Skyward Doom","version":"1.0.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/doom.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"games","summary":"Play Doom directly in Skyward Recovery."}
+                ]}"#,
+                "en",
+            )
+            .unwrap();
+        }
+        if name.starts_with("08-plugin-detail") {
+            let offers = skyward_plugin::parse_catalog(
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"0.3.1","description":"Control Skyward Recovery from a browser over Wi-Fi or USB.\n\nUse a browser on another device. USB launchers are available for Windows, Linux and macOS.","screenshot":"shots/mirror.png","category":"network","summary":"Remote control for Skyward Recovery."}]}"#,
+                "en",
+            )
+            .unwrap();
+            app.state.plugin_detail = Some(offers[0].clone());
+            let url = skyward_plugin::screenshot_url(&offers[0].screenshot);
+            app.state.plugin_shot = Some((url, if name.ends_with("noshot-light") {
+                PlugInShot::Missing
+            } else {
+                let mut art = Canvas::band(180, 100, 0..100, 0..180, skyward_ui::Rgba::rgb(0x21, 0x35, 0x5c));
+                art.fill_round_rect(12.0, 12.0, 156.0, 76.0, 12.0, skyward_ui::Rgba::rgb(0x6a, 0xb9, 0xff));
+                art.fill_round_rect(24.0, 26.0, 132.0, 12.0, 6.0, skyward_ui::Rgba::rgb(0xf6, 0xf8, 0xfc));
+                art.fill_round_rect(24.0, 48.0, 96.0, 8.0, 4.0, skyward_ui::Rgba::rgb(0xd7, 0xe5, 0xf7));
+                let mut png = Vec::new();
+                art.write_png(&mut png).unwrap();
+                PlugInShot::Ready(png)
+            }));
+        }
         let path = out.join(format!("{name}.png"));
         write_png(&path, &whole_page(&mut app, &fonts, info))?;
         println!("wrote {}", path.display());

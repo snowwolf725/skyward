@@ -616,6 +616,39 @@ wipe = "Limpar dados"
 relabel = "Corrigir contextos SELinux"
 filesystems = "Sistemas de arquivos"
 
+plug_in = "Plug-in"
+
+[plugin]
+hint = "Buscar plug-ins"
+store = "Loja"
+installed = "Instalados"
+view = "Ver"
+none = "Nenhum plug-in encontrado"
+not_ready = "Os detalhes dos plug-ins nao estao disponiveis nesta versao"
+version = "Version {version}"
+permissions = "Permissões: {permissions}"
+no_permissions = "Permissões: nenhuma"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Carregando a descrição do plugin…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Nenhum plug-in está em execução"
+[plugin_locked]
+title = "Dados não descriptografados"
+note = "Os plug-ins precisam do armazenamento interno do telefone. Abra primeiro a partição de dados na página de descriptografia."
+go = "Ir para descriptografia"
+
 [home]
 tap_to_see_why = "Toque para ver o motivo"
 no_second_system = "Nenhum segundo sistema"

@@ -57,6 +57,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(MOUNT, HOME, Screen::Mount, keys::MOUNT),
     entry(page::WIPE, HOME, Screen::Wipe, keys::WIPE),
     entry(ADVANCED, HOME, Screen::Advanced, keys::ADVANCED),
+    entry(page::PLUG_IN, HOME, Screen::PlugIn, same("plugin addon")),
     entry(page::FILES, ADVANCED, Screen::Files, keys::FILES),
     entry(page::TERMINAL, ADVANCED, Screen::Terminal, keys::TERMINAL),
     entry(page::RELABEL, ADVANCED, Screen::Relabel, keys::RELABEL),

@@ -621,6 +621,39 @@ wipe = "Очистка данных"
 relabel = "Исправить контексты SELinux"
 filesystems = "Файловые системы"
 
+plug_in = "Плагин"
+
+[plugin]
+hint = "Поиск плагинов"
+store = "Магазин"
+installed = "Установлены"
+view = "Просмотр"
+none = "Плагины не найдены"
+not_ready = "Подробности плагинов недоступны в этой версии"
+version = "Version {version}"
+permissions = "Разрешения: {permissions}"
+no_permissions = "Разрешения: нет"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Загрузка описания плагина…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Плагин не запущен"
+[plugin_locked]
+title = "Данные не расшифрованы"
+note = "Плагинам нужно внутреннее хранилище телефона. Сначала откройте раздел данных на странице расшифровки."
+go = "Перейти к расшифровке"
+
 [home]
 tap_to_see_why = "Нажмите, чтобы узнать причину"
 no_second_system = "Второй системы нет"

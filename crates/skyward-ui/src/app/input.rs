@@ -44,6 +44,36 @@ impl App {
             }
             return Vec::new();
         }
+        // A plug-in owns the touches inside its rectangle, and the lift of
+        // the finger that landed there. The title strip above it stays the
+        // recovery's: a tap on its `<` goes back, though letting go there
+        // sends the plug-in nothing. A second finger inside the rectangle
+        // is neither the plug-in's nor the page's while the first is held.
+        if self.screen() == Screen::PlugInRuntime {
+            let m = self.theme().m;
+            let (ox, oy) = (m.margin, crate::plugin_runtime::content_top(&self.theme()));
+            let event = match ev {
+                Touch::Down(finger, x, y) if y >= oy && self.plugin_touch.is_none() => {
+                    self.plugin_touch = Some(finger);
+                    Some(skyward_plugin::abi::TouchEvent { kind: 0, x: x - ox, y: y - oy })
+                }
+                Touch::Down(_, _, y) if y >= oy => return Vec::new(),
+                Touch::Move(finger, x, y) if self.plugin_touch == Some(finger) => {
+                    Some(skyward_plugin::abi::TouchEvent { kind: 1, x: x - ox, y: y - oy })
+                }
+                Touch::Up(finger) if self.plugin_touch == Some(finger) => {
+                    self.plugin_touch = None;
+                    Some(skyward_plugin::abi::TouchEvent { kind: 2, x: 0.0, y: 0.0 })
+                }
+                _ => None,
+            };
+            if let Some(event) = event {
+                self.stir(now);
+                crate::plugin_runtime::touch(event);
+                self.refresh();
+                return Vec::new();
+            }
+        }
         // A finger on the glass puts the keys' light out, whatever a key
         // held down was doing comes to nothing, and a page sliding comes to
         // rest.
@@ -531,6 +561,24 @@ impl App {
             self.button = Some((key, Press::Spent));
             return fx;
         }
+        // Keys are offered to the plug-in first. Back that it does not
+        // use leaves its page, which also unloads its library.
+        if self.screen() == Screen::PlugInRuntime {
+            let code = match key {
+                Key::Back => skyward_plugin::abi::KEY_BACK,
+                Key::VolumeUp => skyward_plugin::abi::KEY_VOLUME_UP,
+                Key::VolumeDown => skyward_plugin::abi::KEY_VOLUME_DOWN,
+                Key::Power => skyward_plugin::abi::KEY_POWER,
+            };
+            self.stir(now);
+            if crate::plugin_runtime::key(code) {
+                self.refresh();
+                return Vec::new();
+            }
+            if key == Key::Back {
+                return self.act(Action::Back, now);
+            }
+        }
         self.stir(now);
         if matches!(key, Key::Power | Key::VolumeDown) {
             self.chord = Some((key, now));
@@ -681,6 +729,25 @@ mod tests {
     use super::*;
     use crate::app::testing::*;
     use crate::color::over;
+
+    #[test]
+    fn a_plug_ins_page_keeps_its_own_touches_but_its_back_arrow_still_goes_back() {
+        let (f, i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.open(Screen::PlugInRuntime);
+        let top = crate::plugin_runtime::content_top(&app.theme());
+
+        // A finger landing on the plug-in's page is the plug-in's, and so
+        // is letting go of it.
+        let (x, y) = (W as f32 / 2.0, top + 60.0);
+        app.touch(Touch::Down(0, x, y), &f, 1000);
+        app.touch(Touch::Up(0), &f, 1100);
+        assert_eq!(app.screen(), Screen::PlugInRuntime, "the plug-in keeps the lift");
+
+        // The `<` above it stays the recovery's: tapping it goes back.
+        tap_back(&mut app, &f, &i, 2000);
+        assert_eq!(app.screen(), Screen::Home);
+    }
 
     #[test]
     fn a_row_held_darkens_behind_its_words_a_moment_after_the_finger_lands() {

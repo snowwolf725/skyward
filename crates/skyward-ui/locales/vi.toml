@@ -611,6 +611,39 @@ wipe = "Xóa dữ liệu"
 relabel = "Sửa ngữ cảnh SELinux"
 filesystems = "Hệ thống tệp"
 
+plug_in = "Tien ich"
+
+[plugin]
+hint = "Tim tien ich"
+store = "Cua hang"
+installed = "Da cai dat"
+view = "Xem"
+none = "Khong tim thay tien ich"
+not_ready = "Chi tiet tien ich khong co trong ban dung nay"
+version = "Version {version}"
+permissions = "Quyền: {permissions}"
+no_permissions = "Quyền: không có"
+screenshot = "Screenshot"
+description = "Description"
+loading_shot = "Loading screenshot…"
+loading_manifest = "Đang tải mô tả plugin…"
+no_shot = "No screenshot available"
+install = "Install"
+uninstall = "Uninstall"
+install_invalid = "The store has no install details for this plug-in"
+installed_ok = "Plug-in installed"
+uninstalled_ok = "Plug-in uninstalled"
+install_failed = "Could not install: {why}"
+uninstall_failed = "Could not uninstall: {why}"
+install_progress = "Installing {percent}%"
+
+
+runtime_empty = "Không có tiện ích nào đang chạy"
+[plugin_locked]
+title = "Dữ liệu chưa được giải mã"
+note = "Tiện ích cần bộ nhớ trong của điện thoại. Trước tiên hãy mở phân vùng dữ liệu trên trang Giải mã."
+go = "Đến Giải mã"
+
 [home]
 tap_to_see_why = "Nhấn để xem lý do"
 no_second_system = "Chưa có hệ thống thứ hai"

@@ -2485,6 +2485,7 @@ dependencies = [
  "skyward-mtp",
  "skyward-net",
  "skyward-omapi",
+ "skyward-plugin",
  "skyward-programs",
  "skyward-sys",
  "skyward-systems",
@@ -2706,6 +2707,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "skyward-plugin"
+version = "0.6.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "skyward-preview"
 version = "0.6.1"
 dependencies = [
@@ -2716,6 +2725,7 @@ dependencies = [
  "skyward-info",
  "skyward-install",
  "skyward-net",
+ "skyward-plugin",
  "skyward-systems",
  "skyward-ui",
  "skyward-vab",
@@ -2799,6 +2809,8 @@ dependencies = [
  "skyward-info",
  "skyward-install",
  "skyward-net",
+ "skyward-plugin",
+ "skyward-sys",
  "skyward-systems",
  "skyward-vab",
  "svgtypes",
@@ -2808,6 +2820,7 @@ dependencies = [
  "ttf-parser",
  "unicode-script",
  "unicode-width",
+ "ureq",
  "vt100",
 ]
 

@@ -25,6 +25,19 @@ pub enum ToChild {
     HttpGet { req: u32, id: i32 },
     /// The answer to [`FromChild::HttpPollReq`].
     HttpPoll { req: u32, code: i32, buf: Vec<u8> },
+    /// The answer to [`FromChild::FileOpenReq`]. `handle` is negative on error.
+    FileOpen { req: u32, handle: i64 },
+    /// The answer to [`FromChild::FileReadReq`]. `code` is bytes read, 0 at
+    /// EOF, or a negative error.
+    FileRead { req: u32, code: i64, buf: Vec<u8> },
+    /// The answer to [`FromChild::FileWriteReq`].
+    FileWrite { req: u32, n: i64 },
+    /// The answer to [`FromChild::FileSeekReq`].
+    FileSeek { req: u32, pos: i64 },
+    /// The answer to [`FromChild::FileCloseReq`].
+    FileClose { req: u32, code: i32 },
+    /// The answer to [`FromChild::FileRemoveReq`].
+    FileRemove { req: u32, code: i32 },
     /// Leave the plug-in and unload its library.
     Shutdown,
 }
@@ -45,6 +58,12 @@ pub enum FromChild {
     TextWidthReq { req: u32, px: f32, text: String },
     HttpGetReq { req: u32, url: String },
     HttpPollReq { req: u32, id: i32, cap: usize },
+    FileOpenReq { req: u32, path: Vec<u8>, flags: u32 },
+    FileReadReq { req: u32, handle: i64, cap: usize },
+    FileWriteReq { req: u32, handle: i64, buf: Vec<u8> },
+    FileSeekReq { req: u32, handle: i64, offset: i64, whence: u8 },
+    FileCloseReq { req: u32, handle: i64 },
+    FileRemoveReq { req: u32, path: Vec<u8> },
     TouchRes { consumed: bool },
     KeyRes { consumed: bool },
     /// A permission the manifest named that this build does not know.
@@ -82,6 +101,12 @@ mod tests {
             ToChild::TextWidth { req: 3, width: 12.0 },
             ToChild::HttpGet { req: 4, id: 0 },
             ToChild::HttpPoll { req: 5, code: -2, buf: b"why".to_vec() },
+            ToChild::FileOpen { req: 6, handle: 9 },
+            ToChild::FileRead { req: 7, code: 3, buf: b"abc".to_vec() },
+            ToChild::FileWrite { req: 8, n: 3 },
+            ToChild::FileSeek { req: 9, pos: 12 },
+            ToChild::FileClose { req: 10, code: 0 },
+            ToChild::FileRemove { req: 11, code: -1 },
             ToChild::Shutdown,
         ];
         for frame in frames {
@@ -100,5 +125,23 @@ mod tests {
         assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);
         let back: FromChild = read(&mut &line[..]).unwrap().unwrap();
         assert!(matches!(back, FromChild::Text { .. }));
+    }
+
+    #[test]
+    fn file_requests_survive_one_line_round_trips() {
+        let requests = [
+            FromChild::FileOpenReq { req: 1, path: b"a/b.txt".to_vec(), flags: 3 },
+            FromChild::FileReadReq { req: 2, handle: 7, cap: 64 },
+            FromChild::FileWriteReq { req: 3, handle: 7, buf: vec![0, 1, 2] },
+            FromChild::FileSeekReq { req: 4, handle: 7, offset: -2, whence: 1 },
+            FromChild::FileCloseReq { req: 5, handle: 7 },
+            FromChild::FileRemoveReq { req: 6, path: b"old.txt".to_vec() },
+        ];
+        for request in requests {
+            let mut line = Vec::new();
+            write(&mut line, &request).unwrap();
+            let back: FromChild = read(&mut &line[..]).unwrap().unwrap();
+            assert_eq!(format!("{request:?}"), format!("{back:?}"));
+        }
     }
 }

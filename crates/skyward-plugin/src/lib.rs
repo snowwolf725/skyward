@@ -10,6 +10,7 @@ pub mod ipc;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The outline used for a plug-in's icon tile. The UI crate maps this to
@@ -128,6 +129,43 @@ pub fn safe_id(id: &str) -> bool {
         && id != "."
         && id != ".."
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Copy a plug-in folder so its payload and the files beside it can all be
+/// used from a writable, executable place when the installed folder is on a
+/// `noexec` mount. Directories keep their shape; regular files are made
+/// private to the owner. Symlinks and special files are skipped: packages
+/// are unpacked as regular files only, and following a link could lead
+/// outside the plug-in folder.
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let kind = fs::symlink_metadata(&from).map_err(|e| e.to_string())?.file_type();
+        if kind.is_dir() {
+            copy_tree(&from, &to)?;
+        } else if kind.is_file() {
+            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The private run folder for a plug-in whose installed folder cannot
+/// execute code, for example `/data/local/tmp/skyward/plugin/mirror`.
+/// The id comes from the installed folder and must be one safe name.
+pub fn runtime_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
+    let id = plugin_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "a plug-in folder has no usable id".to_string())?;
+    if !safe_id(id) {
+        return Err(format!("{id} is not a safe plug-in folder name"));
+    }
+    Ok(Path::new("/data/local/tmp/skyward/plugin").join(id))
 }
 
 /// The store's `catalog.json`. Only the fields the plug-in manager needs
@@ -468,8 +506,12 @@ fn write_manifest(root: &Path, folder: &str, json: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{discover, locale_for, parse_catalog, parse_manifest, safe_id, visible, Entry, Icon, Tab};
+    use super::{
+        copy_tree, discover, locale_for, parse_catalog, parse_manifest, runtime_dir, safe_id,
+        temporary_root, visible, Entry, Icon, Tab,
+    };
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     const CATALOG: &str = r#"{
@@ -722,5 +764,34 @@ mod tests {
         let none = super::capabilities(&["display".into()]);
         assert!(!none.network());
         assert!(none.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_tree_copy_keeps_every_regular_file_and_skips_links() {
+        let base = temporary_root("tree-copy");
+        let src = base.join("src");
+        let dst = base.join("dst");
+        fs::create_dir_all(src.join("assets")).unwrap();
+        fs::write(src.join("runtime.so"), b"payload").unwrap();
+        fs::write(src.join("assets/data.bin"), b"data").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", src.join("escape")).unwrap();
+
+        copy_tree(&src, &dst).unwrap();
+
+        assert_eq!(fs::read(dst.join("runtime.so")).unwrap(), b"payload");
+        assert_eq!(fs::read(dst.join("assets/data.bin")).unwrap(), b"data");
+        assert!(!dst.join("escape").exists());
+        let mode = fs::metadata(dst.join("runtime.so")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_runtime_folder_is_named_after_the_plug_in() {
+        assert_eq!(
+            runtime_dir(Path::new("/sdcard/skyward/plugins/mirror")).unwrap(),
+            Path::new("/data/local/tmp/skyward/plugin/mirror")
+        );
+        assert!(runtime_dir(Path::new("/sdcard/skyward/plugins/a b")).is_err());
     }
 }

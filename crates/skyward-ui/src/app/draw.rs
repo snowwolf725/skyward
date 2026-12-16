@@ -1059,13 +1059,15 @@ mod tests {
     #[test]
     fn a_plug_in_detail_ends_at_its_content() {
         let (f, i) = (fonts(), info());
-        let mut state = State::default();
-        state.plugin_detail = skyward_plugin::parse_catalog(
-            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Short."}]}"#,
-            "en",
-        )
-        .unwrap()
-        .pop();
+        let state = State {
+            plugin_detail: skyward_plugin::parse_catalog(
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Short."}]}"#,
+                "en",
+            )
+            .unwrap()
+            .pop(),
+            ..Default::default()
+        };
         let short = 1200;
         let t = Theme::light(W, short, PPD);
         let cx = Ctx { t: &t, f: &f, info: &i, state: &state, term: None, band: None };

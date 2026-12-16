@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use skyward_config::DeviceConfig;
 use skyward_info::{Battery, Boot, Charge, Cpu, DeviceInfo, PatchLevel, Storage};
 use skyward_install::{
@@ -216,7 +216,7 @@ fn main() -> Result<()> {
     vec![
         PluginEntry {
             id: "sysinfo".into(),
-            name: "AERA SysInfo".into(),
+            name: "Skyward SysInfo".into(),
             detail: "Inspect live hardware, power, storage, boot, security, and device history data.".into(),
             icon: PluginIcon::Info,
             color: PluginColor::Blue,
@@ -295,16 +295,19 @@ fn main() -> Result<()> {
                 ]}"#,
                 "en",
             )
-            .unwrap();
+            .map_err(anyhow::Error::msg)
+            .context("parse the plug-in store preview's catalog")?;
         }
         if name.starts_with("08-plugin-detail") {
             let offers = skyward_plugin::parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"0.3.1","description":"Control Skyward Recovery from a browser over Wi-Fi or USB.\n\nUse a browser on another device. USB launchers are available for Windows, Linux and macOS.","screenshot":"shots/mirror.png","category":"network","summary":"Remote control for Skyward Recovery."}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"0.3.1","description":"Control Skyward Recovery from a browser over Wi-Fi or USB.\n\nUse a browser on another device. USB launchers are available for Windows, Linux and macOS.","screenshot":"shots/mirror.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control for Skyward Recovery."}]}"#,
                 "en",
             )
-            .unwrap();
-            app.state.plugin_detail = Some(offers[0].clone());
-            let url = skyward_plugin::screenshot_url(&offers[0].screenshot);
+            .map_err(anyhow::Error::msg)
+            .context("parse the plug-in detail preview's catalog")?;
+            let offer = offers.into_iter().next().context("the plug-in detail preview's catalog has no plug-in")?;
+            app.state.plugin_detail = Some(offer.clone());
+            let url = skyward_plugin::screenshot_url(&offer.screenshot);
             app.state.plugin_shot = Some((url, if name.ends_with("noshot-light") {
                 PlugInShot::Missing
             } else {

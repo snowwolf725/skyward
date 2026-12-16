@@ -5,6 +5,7 @@
 //! can be maintained on its own.
 
 pub mod abi;
+pub mod ipc;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -390,6 +391,66 @@ pub fn discover(root: &Path, locale: &str) -> Vec<Entry> {
     found
 }
 
+/// Let a plug-in ask the recovery for a GET through `HostApi::http_get`.
+pub const CAP_NETWORK: u32 = 1 << 0;
+/// Reserved for the second phase: access beyond the plug-in's own folder.
+pub const CAP_STORAGE: u32 = 1 << 1;
+
+/// What a plug-in asked for, and what this build understood of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub bits: u32,
+    /// Names this build does not know. They are ignored, not refused.
+    pub warnings: Vec<String>,
+}
+
+impl Capabilities {
+    pub fn has(&self, bit: u32) -> bool {
+        self.bits & bit != 0
+    }
+
+    pub fn network(&self) -> bool {
+        self.has(CAP_NETWORK)
+    }
+}
+
+/// Turn a manifest's permission names into capability bits. Names the
+/// recovery does not know are ignored with a warning so a newer plug-in
+/// can still run; only a name it knows grants anything.
+pub fn capabilities(permissions: &[String]) -> Capabilities {
+    let mut caps = Capabilities::default();
+    for name in permissions {
+        let known = match name.trim() {
+            "network" => {
+                caps.bits |= CAP_NETWORK;
+                true
+            }
+            "storage" => {
+                caps.bits |= CAP_STORAGE;
+                true
+            }
+            // These describe the page the runtime already gives every
+            // plug-in; they are not gates.
+            "display" | "touch-input" => true,
+            _ => false,
+        };
+        if !known {
+            caps.warnings.push(format!("ignoring unknown plug-in permission: {name}"));
+        }
+    }
+    caps
+}
+
+/// Read the permissions of the installed plug-in in `dir`. The local
+/// `plugin.json` is the source of truth: a store manifest is only words.
+pub fn capabilities_from_dir(dir: &Path) -> Result<Capabilities, String> {
+    let bytes = fs::read(dir.join("plugin.json"))
+        .map_err(|e| format!("read {}: {e}", dir.join("plugin.json").display()))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("the plug-in manifest is not JSON: {e}"))?;
+    Ok(capabilities(&manifest.permissions))
+}
+
 #[cfg(test)]
 fn temporary_root(test: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -509,7 +570,7 @@ mod tests {
     fn a_query_is_limited_to_the_chosen_list() {
         let installed = vec![Entry {
             id: "sysinfo".into(),
-            name: "AERA SysInfo".into(),
+            name: "Skyward SysInfo".into(),
             detail: "Social".into(),
             icon: Icon::Info,
             color: super::Color::Blue,
@@ -552,7 +613,7 @@ mod tests {
             r#"{
                 "schema": 1,
                 "id": "sysinfo",
-                "name": "AERA SysInfo",
+                "name": "Skyward SysInfo",
                 "version": "0.1.3",
                 "description": "Inspect live hardware, power, storage, boot, security, and device history data.",
                 "type": "ui-runtime",
@@ -561,8 +622,8 @@ mod tests {
                 "payload": "runtime.so",
                 "payload_size": 52656,
                 "localizations": {
-                    "zh_TW": { "name": "AERA 系統資訊", "description": "檢視即時硬體資料。" },
-                    "de_DE": { "name": "AERA SysInfo", "description": "Live-Daten anzeigen." }
+                    "zh_TW": { "name": "Skyward 系統資訊", "description": "檢視即時硬體資料。" },
+                    "de_DE": { "name": "Skyward SysInfo", "description": "Live-Daten anzeigen." }
                 }
             }"#,
         );
@@ -574,12 +635,13 @@ mod tests {
         let found = discover(&root, "zh_TW");
         assert_eq!(found.len(), 2);
         let sysinfo = found.iter().find(|e| e.id == "sysinfo").unwrap();
-        assert_eq!(sysinfo.name, "AERA 系統資訊");
+        assert_eq!(sysinfo.name, "Skyward 系統資訊");
         assert_eq!(sysinfo.detail, "檢視即時硬體資料。");
         assert_eq!(sysinfo.icon, Icon::Info);
         assert!(sysinfo.installed);
         assert!(sysinfo.runtime_path().unwrap().ends_with("sysinfo/runtime.so"));
-        assert_eq!(discover(&root, "en")[0].name, "AERA SysInfo");
+        let english = discover(&root, "en");
+        assert_eq!(english.iter().find(|e| e.id == "sysinfo").unwrap().name, "Skyward SysInfo");
         assert_eq!(found.iter().find(|e| e.id == "browser").unwrap().icon, Icon::Globe);
 
         fs::remove_dir_all(&root).unwrap();
@@ -642,5 +704,23 @@ mod tests {
         assert!(!safe_id("../other"));
         assert!(!safe_id("a/b"));
         assert!(!safe_id("a b"));
+    }
+
+    #[test]
+    fn known_permissions_grant_and_unknown_ones_only_warn() {
+        let perms = vec![
+            "display".into(),
+            "network".into(),
+            "storage".into(),
+            "teleportation".into(),
+        ];
+        let caps = super::capabilities(&perms);
+        assert!(caps.network());
+        assert!(caps.has(super::CAP_STORAGE));
+        assert_eq!(caps.warnings, vec!["ignoring unknown plug-in permission: teleportation"]);
+
+        let none = super::capabilities(&["display".into()]);
+        assert!(!none.network());
+        assert!(none.warnings.is_empty());
     }
 }

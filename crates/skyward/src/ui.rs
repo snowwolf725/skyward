@@ -47,6 +47,7 @@ use skyward_ui::app::{
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::plugin_net;
+use skyward_ui::plugin_runtime;
 use skyward_ui::settings::{Keeper, Kept};
 use skyward_ui::surface::kms::KmsSurface;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
@@ -1890,6 +1891,7 @@ impl<'a> Pages<'a> {
         self.keep_settings(now)?;
         self.catalog_told(now);
         self.plugin_net_told();
+        self.plugin_runtime_told(now);
         self.shots_told()?;
         self.manifest_told(now);
         self.plugin_install_told(now)?;
@@ -2636,6 +2638,20 @@ impl Pages<'_> {
     fn plugin_net_told(&mut self) {
         if plugin_net::told() {
             self.app.redraw();
+        }
+    }
+
+    /// Permission names the recovery ignored, and a child that died or
+    /// stopped answering. The pages keep running either way.
+    fn plugin_runtime_told(&mut self, now: u64) {
+        while let Some(text) = plugin_runtime::take_warning() {
+            self.app.notify(&text, now);
+        }
+        if let Some(why) = plugin_runtime::take_error() {
+            self.app.notify(&why, now);
+            if self.app.screen() == skyward_ui::app::Screen::PlugInRuntime {
+                self.app.go_back(now);
+            }
         }
     }
 

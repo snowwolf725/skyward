@@ -26,6 +26,8 @@ mod merge;
 #[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
+mod plugin_host;
+#[cfg(target_os = "android")]
 mod plugin_install;
 #[cfg(target_os = "android")]
 mod plugin_manifest;
@@ -229,6 +231,15 @@ enum Cmd {
         /// After each frame, also write it as raw RGBA to this file.
         #[arg(long)]
         dump: Option<std::path::PathBuf>,
+    },
+    /// Load one plug-in library in its own process. Used by the UI; the
+    /// plug-in talks to its parent over stdin and stdout.
+    #[cfg(target_os = "android")]
+    #[command(hide = true)]
+    PluginHost {
+        /// The library to load.
+        #[arg(long)]
+        plugin: String,
     },
 }
 
@@ -467,6 +478,8 @@ fn main() -> Result<()> {
             skyward_sys::usb::set_adb(kept.adb());
             ui::run(&cfg, &programs, &font, &mono, kept, bcb::Request::default(), start, dump.as_deref())
         }
+        #[cfg(target_os = "android")]
+        Cmd::PluginHost { plugin } => plugin_host::run(&plugin),
     }
 }
 

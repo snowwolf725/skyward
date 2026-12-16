@@ -2028,6 +2028,17 @@ impl App {
         self.say(why, now);
     }
 
+    /// Show one line from a worker that has no page of its own.
+    pub fn notify(&mut self, text: &str, now: u64) {
+        self.say(text, now);
+    }
+
+    /// Leave the current page with Back, for a host that cannot carry out
+    /// effects itself. Leaving a plug-in also unloads its process.
+    pub fn go_back(&mut self, now: u64) {
+        let _ = self.act(Action::Back, now);
+    }
+
     /// The screenshot the detail page asked for came back, or could not be
     /// read. An older answer for another plug-in is passed over.
     pub fn set_plugin_shot(&mut self, url: String, answer: Result<Vec<u8>, String>) {

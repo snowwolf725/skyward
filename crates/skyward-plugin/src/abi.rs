@@ -86,8 +86,6 @@ pub struct HostApi {
     ),
     /// How wide UTF-8 text is at `px`.
     pub text_width: unsafe extern "C" fn(data: *mut c_void, px: f32, text: *const u8, len: usize) -> f32,
-    /// Milliseconds since the epoch, for a plug-in that animates.
-    pub now: unsafe extern "C" fn() -> u64,
     /// Ask the host for one GET in the background. `url` is UTF-8 bytes,
     /// not NUL-terminated. Returns the request's id, or 0 when it could
     /// not be started. The host owns the network: a plug-in never opens a

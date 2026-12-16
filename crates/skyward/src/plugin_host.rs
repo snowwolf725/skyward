@@ -16,7 +16,6 @@ use std::io::{self, BufReader, BufWriter};
 use std::os::raw::c_void;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Io {
     input: BufReader<io::Stdin>,
@@ -270,10 +269,6 @@ unsafe extern "C" fn file_remove(_data: *mut c_void, path: *const u8, len: usize
     .unwrap_or(abi::FILE_IO as i32)
 }
 
-extern "C" fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 /// # Safety
 /// `url` must point at `url_len` readable UTF-8 bytes.
 unsafe extern "C" fn http_get(url: *const u8, url_len: usize) -> i32 {
@@ -323,7 +318,6 @@ static HOST: HostApi = HostApi {
     fill_round_rect,
     text,
     text_width,
-    now,
     http_get,
     http_poll,
     file_open,

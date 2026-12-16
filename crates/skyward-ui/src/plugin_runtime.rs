@@ -1,60 +1,69 @@
-//! Loading a plug-in's `payload` into the recovery process, for the first
-//! prototype of the plug-in boundary.
+//! One plug-in, one process.
 //!
-//! The recovery keeps both `/dev/dri/card0` and `/dev/input/event*`. A
-//! plug-in only gets a canvas rectangle and the events for it. This module
-//! is the host side of [`skyward_plugin::abi`]; the UI page draws its frame
-//! through [`draw`], and the input code forwards touches and keys here.
+//! The recovery keeps `/dev/dri/card0`, `/dev/input/event*` and every
+//! socket. A plug-in runs in its own process with only a channel to this
+//! module: it asks for rectangles, text, input and HTTP through messages,
+//! and this module draws what it asks for inside its rectangle. A plug-in
+//! that crashes or hangs cannot take the recovery with it.
 
 use crate::canvas::Canvas;
-use crate::plugin_net;
 use crate::color::Rgba;
 use crate::font::Fonts;
-use skyward_plugin::abi::{self, HostApi, PluginExports, TouchEvent, ABI_VERSION, ENTRY_SYMBOL};
+use crate::plugin_net;
+use skyward_plugin::abi::TouchEvent;
+use skyward_plugin::ipc::{self, FromChild, ToChild};
+use skyward_plugin::Capabilities;
 use std::cell::RefCell;
-use std::ffi::{CStr, CString};
-use std::fs;
-use std::os::raw::{c_char, c_int, c_void};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::VecDeque;
+use std::io::{self, BufReader, BufWriter};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
-// Android's libc exports these directly; a Linux host needs libdl.
-#[cfg(target_os = "android")]
-unsafe extern "C" {
-    fn dlopen(path: *const c_char, flag: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlclose(handle: *mut c_void) -> c_int;
-    fn dlerror() -> *const c_char;
+/// How long the child has to load its library and answer Ready.
+const READY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a touch or key waits for the plug-in to say whether it used it.
+const REPLY_TIMEOUT: Duration = Duration::from_millis(50);
+/// A plug-in that has not answered for this long is stopped.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct Active {
+    child: Child,
+    /// The recovery writes to the child's stdin.
+    input: BufWriter<UnixStream>,
+    /// The child's stdout, read without blocking the UI loop.
+    output: BufReader<UnixStream>,
+    caps: Capabilities,
+    /// Messages that need the canvas or a caller's answer, kept until then.
+    pending: VecDeque<FromChild>,
+    last_reply: Instant,
+    frame: u32,
+    dead: bool,
 }
 
-#[cfg(not(target_os = "android"))]
-#[link(name = "dl")]
-unsafe extern "C" {
-    fn dlopen(path: *const c_char, flag: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlclose(handle: *mut c_void) -> c_int;
-    fn dlerror() -> *const c_char;
+thread_local! {
+    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+    static ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    static WARNINGS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
-const RTLD_NOW: c_int = 2;
+fn set_error(why: impl Into<String>) {
+    let why = why.into();
+    ERROR.with(|e| {
+        if e.borrow().is_none() {
+            *e.borrow_mut() = Some(why);
+        }
+    });
+}
 
 /// Where a plug-in's rectangle starts. The large page title is not drawn on
 /// its runtime page, so the content rises to just below the bar that still
 /// holds the back arrow; touches use this same origin.
 pub fn content_top(t: &crate::theme::Theme) -> f32 {
     crate::widgets::bar_bottom(t) + t.m.dp(12.0)
-}
-
-/// The host pointer the callbacks receive. It points at a value living only
-/// for the duration of one `draw` call, never kept by the plug-in.
-#[repr(C)]
-struct HostData {
-    canvas: *mut Canvas,
-    fonts: *const Fonts,
-    ox: f32,
-    oy: f32,
 }
 
 fn rgba(color: u32) -> Rgba {
@@ -68,229 +77,287 @@ fn rgba(color: u32) -> Rgba {
     }
 }
 
-/// # Safety
-/// `data` must be the pointer the host passed into a plug-in callback.
-unsafe extern "C" fn fill_rect(data: *mut c_void, x: f32, y: f32, w: f32, h: f32, color: abi::Color) {
-    let d = unsafe { &*(data as *const HostData) };
-    unsafe { (*d.canvas).fill_rect(x + d.ox, y + d.oy, w, h, rgba(color)) };
+fn send(a: &mut Active, msg: ToChild) -> io::Result<()> {
+    ipc::write(&mut a.input, &msg)
 }
 
-/// # Safety
-/// `data` must be the pointer the host passed into a plug-in callback.
-unsafe extern "C" fn fill_round_rect(
-    data: *mut c_void,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    color: abi::Color,
-) {
-    let d = unsafe { &*(data as *const HostData) };
-    unsafe { (*d.canvas).fill_round_rect(x + d.ox, y + d.oy, w, h, r, rgba(color)) };
-}
-
-/// # Safety
-/// `data` must be the pointer the host passed into a plug-in callback, and
-/// `text` must point at `len` readable UTF-8 bytes.
-unsafe extern "C" fn text(data: *mut c_void, x: f32, baseline: f32, px: f32, color: abi::Color, text: *const u8, len: usize) {
-    let d = unsafe { &*(data as *const HostData) };
-    let bytes = unsafe { std::slice::from_raw_parts(text, len) };
-    let Ok(s) = std::str::from_utf8(bytes) else { return };
-    unsafe { (*d.canvas).text(&(*d.fonts).body, s, x + d.ox, baseline + d.oy, px, rgba(color), None) };
-}
-
-/// # Safety
-/// `data` must be the pointer the host passed into a plug-in callback, and
-/// `text` must point at `len` readable UTF-8 bytes.
-unsafe extern "C" fn text_width(data: *mut c_void, px: f32, text: *const u8, len: usize) -> f32 {
-    let d = unsafe { &*(data as *const HostData) };
-    let bytes = unsafe { std::slice::from_raw_parts(text, len) };
-    let Ok(s) = std::str::from_utf8(bytes) else { return 0.0 };
-    unsafe { (*d.canvas).text_width(&(*d.fonts).body, s, px) }
-}
-
-extern "C" fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// # Safety
-/// `url` must point at `url_len` readable UTF-8 bytes.
-unsafe extern "C" fn http_get(url: *const u8, url_len: usize) -> i32 {
-    if url.is_null() || url_len == 0 {
-        return 0;
+/// Read everything the child has said, answering the requests that need no
+/// canvas. Requests that do need one are kept for [`draw`].
+fn pump(a: &mut Active) {
+    if a.dead {
+        return;
     }
-    let bytes = unsafe { std::slice::from_raw_parts(url, url_len) };
-    let Ok(asked) = std::str::from_utf8(bytes) else { return 0 };
-    plugin_net::get(asked)
-}
-
-/// # Safety
-/// `buf` must point at `cap` writable bytes.
-unsafe extern "C" fn http_poll(id: i32, buf: *mut u8, cap: usize) -> i32 {
-    if buf.is_null() || cap == 0 {
-        return -3;
+    if let Ok(Some(status)) = a.child.try_wait() {
+        a.dead = true;
+        set_error(format!("the plug-in process ended with {status}"));
+        return;
     }
-    let out = unsafe { std::slice::from_raw_parts_mut(buf, cap) };
-    plugin_net::poll(id, out)
-}
-
-static HOST: HostApi = HostApi {
-    version: ABI_VERSION,
-    fill_rect,
-    fill_round_rect,
-    text,
-    text_width,
-    now,
-    http_get,
-    http_poll,
-};
-
-/// A loaded library and the one instance made from it.
-struct Active {
-    handle: *mut c_void,
-    exports: *const PluginExports,
-    instance: *mut c_void,
-    /// A copy made where the linker may map executable pages, when shared
-    /// storage is mounted `noexec`.
-    temp: Option<PathBuf>,
-}
-
-thread_local! {
-    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
-    static ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-fn dlerror_text() -> String {
-    let p = unsafe { dlerror() };
-    if p.is_null() {
-        "the loader gave no reason".into()
-    } else {
-        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    loop {
+        match ipc::read::<_, FromChild>(&mut a.output) {
+            Ok(Some(msg)) => match msg {
+                FromChild::HttpGetReq { req, url } => {
+                    // The only network gate: without the permission the
+                    // child is never given a request id.
+                    let id = if a.caps.network() { plugin_net::get(&url) } else { 0 };
+                    let _ = send(a, ToChild::HttpGet { req, id });
+                    a.last_reply = Instant::now();
+                }
+                FromChild::HttpPollReq { req, id, cap } => {
+                    let mut buf = vec![0u8; cap];
+                    let code = plugin_net::poll(id, &mut buf);
+                    let _ = send(a, ToChild::HttpPoll { req, code, buf });
+                    a.last_reply = Instant::now();
+                }
+                FromChild::Warning { text } => {
+                    WARNINGS.with(|w| w.borrow_mut().push_back(text));
+                    a.last_reply = Instant::now();
+                }
+                FromChild::Failed { why } => {
+                    a.dead = true;
+                    set_error(why);
+                }
+                other => a.pending.push_back(other),
+            },
+            Ok(None) => {
+                a.dead = true;
+                set_error("the plug-in process closed its channel");
+                break;
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
+            Err(e) => {
+                a.dead = true;
+                set_error(format!("cannot read the plug-in: {e}"));
+                break;
+            }
+        }
     }
 }
 
-fn hash(path: &str) -> u64 {
-    path.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+/// Take the first message that matches, if it arrived already.
+fn take(a: &mut Active, matching: impl Fn(&FromChild) -> bool) -> Option<FromChild> {
+    let at = a.pending.iter().position(matching)?;
+    a.pending.remove(at)
 }
 
-/// A place under `/data` where the linker can map the library when
-/// `/sdcard` cannot be mapped executable.
-fn copy_to_data(path: &Path) -> Result<PathBuf, String> {
-    let at = PathBuf::from("/data/local/tmp").join(format!("skyward-plugin-{:016x}.so", hash(&path.to_string_lossy())));
-    fs::create_dir_all("/data/local/tmp").map_err(|e| e.to_string())?;
-    fs::copy(path, &at).map_err(|e| e.to_string())?;
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    Ok(at)
+fn wait_for(a: &mut Active, matching: impl Fn(&FromChild) -> bool, timeout: Duration) -> Option<FromChild> {
+    let until = Instant::now() + timeout;
+    loop {
+        if let Some(msg) = take(a, &matching) {
+            return Some(msg);
+        }
+        pump(a);
+        if a.dead {
+            return None;
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
-/// Open `path`, find the entry table and make one instance. A failure
-/// leaves nothing loaded and says why in the returned text.
+/// Start one plug-in in its own process and wait for its library to load.
 pub fn load(path: &Path) -> Result<(), String> {
     unload();
-    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "a plug-in path holds a NUL byte".to_string())?;
-    let mut handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW) };
-    let mut temp = None;
-    if handle.is_null() {
-        let reason = dlerror_text();
-        let copied = copy_to_data(path).map_err(|e| format!("{reason}; a copy could not be made: {e}"))?;
-        let at = CString::new(copied.as_os_str().as_bytes()).map_err(|_| "a plug-in path holds a NUL byte".to_string())?;
-        handle = unsafe { dlopen(at.as_ptr(), RTLD_NOW) };
-        if handle.is_null() {
-            let reason = dlerror_text();
-            let _ = fs::remove_file(&copied);
-            return Err(reason);
-        }
-        temp = Some(copied);
+    let dir = path.parent().ok_or_else(|| "a plug-in has no folder".to_string())?;
+    let caps = skyward_plugin::capabilities_from_dir(dir)?;
+    let exe = std::env::current_exe().map_err(|e| format!("find the recovery binary: {e}"))?;
+
+    let (to_child, child_in) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let (from_child, parent_in) = UnixStream::pair().map_err(|e| e.to_string())?;
+
+    let mut child = Command::new(exe)
+        .arg("plugin-host")
+        .arg("--plugin")
+        .arg(path)
+        .stdin(Stdio::from(OwnedFd::from(child_in)))
+        .stdout(Stdio::from(OwnedFd::from(from_child)))
+        .spawn()
+        .map_err(|e| format!("start the plug-in process: {e}"))?;
+
+    let input = BufWriter::new(to_child);
+    let mut output = BufReader::new(parent_in);
+    output.get_mut().set_read_timeout(Some(READY_TIMEOUT)).map_err(|e| e.to_string())?;
+    let ready = match ipc::read::<_, FromChild>(&mut output) {
+        Ok(Some(FromChild::Ready)) => Ok(()),
+        Ok(Some(FromChild::Failed { why })) => Err(why),
+        Ok(Some(_)) => Err("the plug-in spoke before it was ready".into()),
+        Ok(None) => Err("the plug-in process ended before it was ready".into()),
+        Err(e) => Err(format!("wait for the plug-in: {e}")),
+    };
+    output.get_mut().set_read_timeout(None).map_err(|e| e.to_string())?;
+    output.get_mut().set_nonblocking(true).map_err(|e| e.to_string())?;
+    if let Err(why) = ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(why);
     }
-    let symbol = CString::new(ENTRY_SYMBOL).expect("the entry symbol has no NUL");
-    let found = unsafe { dlsym(handle, symbol.as_ptr()) };
-    if found.is_null() {
-        unsafe { dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
-        return Err(format!("{} has no {ENTRY_SYMBOL}", path.display()));
-    }
-    let entry: abi::EntryFn = unsafe { std::mem::transmute(found) };
-    let exports = unsafe { entry() };
-    if exports.is_null() {
-        unsafe { dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
-        return Err(format!("{} gave no plug-in table", path.display()));
-    }
-    let version = unsafe { (*exports).version };
-    if version != ABI_VERSION {
-        unsafe { dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
-        return Err(format!("plug-in speaks ABI {version}, the recovery speaks {ABI_VERSION}"));
-    }
-    let instance = unsafe { ((*exports).create)(&HOST) };
-    if instance.is_null() {
-        unsafe { dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
-        return Err(format!("{} could not be started", path.display()));
-    }
-    ACTIVE.with(|a| {
-        *a.borrow_mut() = Some(Active { handle, exports, instance, temp });
+
+    let warnings = caps.warnings.clone();
+    ACTIVE.with(|cell| {
+        *cell.borrow_mut() = Some(Active {
+            child,
+            input,
+            output,
+            caps,
+            pending: VecDeque::new(),
+            last_reply: Instant::now(),
+            frame: 1,
+            dead: false,
+        })
     });
     ERROR.with(|e| *e.borrow_mut() = None);
+    WARNINGS.with(|w| {
+        for text in warnings {
+            w.borrow_mut().push_back(text);
+        }
+    });
     Ok(())
 }
 
-/// Destroy the instance, unmap the library and remove a temporary copy.
+/// Stop the child and forget everything it said.
 pub fn unload() {
     plugin_net::clear();
     let taken = ACTIVE.with(|a| a.borrow_mut().take());
-    if let Some(active) = taken {
-        unsafe {
-            ((*active.exports).destroy)(active.instance);
-            dlclose(active.handle);
+    if let Some(mut a) = taken {
+        let _ = send(&mut a, ToChild::Shutdown);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < deadline && a.child.try_wait().ok().flatten().is_none() {
+            thread::sleep(Duration::from_millis(5));
         }
-        if let Some(at) = active.temp {
-            let _ = fs::remove_file(at);
+        if matches!(a.child.try_wait(), Ok(None)) {
+            let _ = a.child.kill();
         }
+        let _ = a.child.wait();
     }
+    ERROR.with(|e| *e.borrow_mut() = None);
+    WARNINGS.with(|w| w.borrow_mut().clear());
 }
 
-/// Whether a plug-in library is loaded.
 pub fn is_active() -> bool {
-    ACTIVE.with(|a| a.borrow().is_some())
+    ACTIVE.with(|a| a.borrow().as_ref().is_some_and(|x| !x.dead))
 }
 
-/// Why the last load failed, if it did.
+/// Why the last load failed, or why the child had to be stopped.
 pub fn error() -> Option<String> {
     ERROR.with(|e| e.borrow().clone())
 }
 
-/// Draw the active plug-in into `canvas`, with its origin at `(ox, oy)`
-/// and a viewport `w` by `h`. Returns whether it drew anything.
+/// Take the last failure, so the host can show it once as a toast.
+pub fn take_error() -> Option<String> {
+    ERROR.with(|e| e.borrow_mut().take())
+}
+
+/// A permission name this build ignored, for the UI to show once.
+pub fn take_warning() -> Option<String> {
+    WARNINGS.with(|w| w.borrow_mut().pop_front())
+}
+
+/// Replay whatever the child drew this frame into our rectangle.
 pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32) -> bool {
-    let exports = ACTIVE.with(|a| a.borrow().as_ref().map(|active| active.exports));
-    let Some(exports) = exports else { return false };
-    let instance = ACTIVE.with(|a| a.borrow().as_ref().map(|active| active.instance));
-    let Some(instance) = instance else { return false };
-    let mut data = HostData { canvas, fonts, ox, oy };
-    unsafe { ((*exports).render)(instance, &mut data as *mut HostData as *mut c_void, w, h) };
-    true
+    if !is_active() {
+        unload();
+        return false;
+    }
+    let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
+        let mut held = cell.borrow_mut();
+        let Some(a) = held.as_mut() else { return Ok(false) };
+        if a.last_reply.elapsed() > FRAME_TIMEOUT {
+            a.dead = true;
+            set_error("the plug-in stopped answering");
+            return Err(());
+        }
+        let id = a.frame;
+        a.frame = a.frame.wrapping_add(1);
+        if send(a, ToChild::Frame { id, w, h }).is_err() {
+            a.dead = true;
+            set_error("cannot ask the plug-in to draw");
+            return Err(());
+        }
+        pump(a);
+        if a.dead {
+            return Err(());
+        }
+        let mut pending = std::mem::take(&mut a.pending);
+        for msg in pending.drain(..) {
+            match msg {
+                FromChild::FillRect { x, y, w, h, color } => canvas.fill_rect(x + ox, y + oy, w, h, rgba(color)),
+                FromChild::FillRoundRect { x, y, w, h, r, color } => {
+                    canvas.fill_round_rect(x + ox, y + oy, w, h, r, rgba(color))
+                }
+                FromChild::Text { x, baseline, px, color, text } => {
+                    canvas.text(&fonts.body, &text, x + ox, baseline + oy, px, rgba(color), None);
+                }
+                FromChild::TextWidthReq { req, px, text } => {
+                    let width = canvas.text_width(&fonts.body, &text, px);
+                    let _ = send(a, ToChild::TextWidth { req, width });
+                }
+                FromChild::FrameDone { .. } => a.last_reply = Instant::now(),
+                other => a.pending.push_back(other),
+            }
+        }
+        a.pending = pending;
+        Ok(true)
+    });
+    match outcome {
+        Ok(drawn) => drawn,
+        Err(()) => {
+            unload();
+            false
+        }
+    }
 }
 
 /// Give a finger to the plug-in. Returns true when it used the event.
 pub fn touch(event: TouchEvent) -> bool {
-    let pair = ACTIVE.with(|a| a.borrow().as_ref().map(|active| (active.exports, active.instance)));
-    let Some((exports, instance)) = pair else { return false };
-    unsafe { ((*exports).touch)(instance, event) != 0 }
+    if !is_active() {
+        return false;
+    }
+    let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
+        let mut held = cell.borrow_mut();
+        let Some(a) = held.as_mut() else { return Ok(false) };
+        if send(a, ToChild::Touch { kind: event.kind, x: event.x, y: event.y }).is_err() {
+            a.dead = true;
+            return Err(());
+        }
+        match wait_for(a, |m| matches!(m, FromChild::TouchRes { .. }), REPLY_TIMEOUT) {
+            Some(FromChild::TouchRes { consumed }) => Ok(consumed),
+            _ if a.dead => Err(()),
+            _ => Ok(false),
+        }
+    });
+    match outcome {
+        Ok(used) => used,
+        Err(()) => {
+            unload();
+            false
+        }
+    }
 }
 
 /// Give a key to the plug-in. Returns true when it used the key.
-pub fn key(key: u32) -> bool {
-    let pair = ACTIVE.with(|a| a.borrow().as_ref().map(|active| (active.exports, active.instance)));
-    let Some((exports, instance)) = pair else { return false };
-    unsafe { ((*exports).key)(instance, key) != 0 }
+pub fn key(code: u32) -> bool {
+    if !is_active() {
+        return false;
+    }
+    let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
+        let mut held = cell.borrow_mut();
+        let Some(a) = held.as_mut() else { return Ok(false) };
+        if send(a, ToChild::Key { code }).is_err() {
+            a.dead = true;
+            return Err(());
+        }
+        match wait_for(a, |m| matches!(m, FromChild::KeyRes { .. }), REPLY_TIMEOUT) {
+            Some(FromChild::KeyRes { consumed }) => Ok(consumed),
+            _ if a.dead => Err(()),
+            _ => Ok(false),
+        }
+    });
+    match outcome {
+        Ok(used) => used,
+        Err(()) => {
+            unload();
+            false
+        }
+    }
 }

@@ -10,15 +10,16 @@ use crate::canvas::Canvas;
 use crate::color::Rgba;
 use crate::font::Fonts;
 use crate::plugin_net;
-use skyward_plugin::abi::TouchEvent;
+use skyward_plugin::abi::{self, FileHandle, TouchEvent};
 use skyward_plugin::ipc::{self, FromChild, ToChild};
-use skyward_plugin::Capabilities;
+use skyward_plugin::{Capabilities, CAP_STORAGE};
 use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::io::{self, BufReader, BufWriter};
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,6 +38,11 @@ struct Active {
     /// The child's stdout, read without blocking the UI loop.
     output: BufReader<UnixStream>,
     caps: Capabilities,
+    /// Where file requests start: `/` with `storage`, else the plug-in folder.
+    file_root: PathBuf,
+    /// Files opened for the plug-in, keyed by the opaque handles we gave it.
+    files: HashMap<FileHandle, File>,
+    next_handle: FileHandle,
     /// Messages that need the canvas or a caller's answer, kept until then.
     pending: VecDeque<FromChild>,
     last_reply: Instant,
@@ -77,6 +83,136 @@ fn rgba(color: u32) -> Rgba {
     }
 }
 
+/// Where a plug-in's file calls are allowed to start.
+fn file_root(caps: &Capabilities, dir: &Path) -> PathBuf {
+    if caps.has(CAP_STORAGE) {
+        PathBuf::from("/")
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// Turn a plug-in's UTF-8 path into a host path inside `root`.
+///
+/// Absolute paths are refused for a scoped plug-in, `..` is refused for
+/// everyone, and symlinks may not lead out of the root. A path that does
+/// not exist yet is resolved through its parent, so creation cannot follow
+/// a symlink at the final component either.
+fn resolve_path(root: &Path, raw: &[u8]) -> Result<PathBuf, i64> {
+    let text = std::str::from_utf8(raw).map_err(|_| abi::FILE_DENIED)?;
+    if text.contains('\0') {
+        return Err(abi::FILE_DENIED);
+    }
+    let asked = Path::new(text);
+    if asked.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(abi::FILE_DENIED);
+    }
+    if asked.is_absolute() && root != Path::new("/") {
+        return Err(abi::FILE_DENIED);
+    }
+
+    let joined = if asked.is_absolute() { asked.to_path_buf() } else { root.join(asked) };
+    let candidate: PathBuf = joined.components().collect();
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+
+    if let Ok(canon) = fs::canonicalize(&candidate) {
+        return if canon.starts_with(&canon_root) { Ok(canon) } else { Err(abi::FILE_DENIED) };
+    }
+
+    let parent = candidate.parent().unwrap_or(root);
+    let canon_parent = fs::canonicalize(parent).map_err(|_| abi::FILE_IO)?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(abi::FILE_DENIED);
+    }
+    let name = candidate.file_name().ok_or(abi::FILE_DENIED)?;
+    let final_path = canon_parent.join(name);
+    if fs::symlink_metadata(&final_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(abi::FILE_DENIED);
+    }
+    Ok(final_path)
+}
+
+fn open_file(root: &Path, raw: &[u8], flags: u32) -> Result<File, i64> {
+    let read = flags & abi::FILE_READ != 0;
+    let write = flags & abi::FILE_WRITE != 0;
+    if !read && !write {
+        return Err(abi::FILE_DENIED);
+    }
+    let path = resolve_path(root, raw)?;
+    OpenOptions::new()
+        .read(read)
+        .write(write)
+        .append(flags & abi::FILE_APPEND != 0)
+        .create(flags & abi::FILE_CREATE != 0)
+        .truncate(flags & abi::FILE_TRUNCATE != 0)
+        .open(path)
+        .map_err(|_| abi::FILE_IO)
+}
+
+/// Answer a file request. These never need the canvas, so they are handled
+/// in the same pump that handles the network requests.
+fn answer_file(a: &mut Active, msg: FromChild) {
+    let root = a.file_root.clone();
+    match msg {
+        FromChild::FileOpenReq { req, path, flags } => {
+            let handle = match open_file(&root, &path, flags) {
+                Ok(file) => {
+                    let id = a.next_handle;
+                    a.next_handle = a.next_handle.wrapping_add(1).max(1);
+                    a.files.insert(id, file);
+                    id
+                }
+                Err(code) => code,
+            };
+            let _ = send(a, ToChild::FileOpen { req, handle });
+        }
+        FromChild::FileReadReq { req, handle, cap } => {
+            let mut buf = vec![0u8; cap];
+            let code = match a.files.get_mut(&handle) {
+                Some(file) => file.read(&mut buf).map(|n| n as i64).unwrap_or(abi::FILE_IO),
+                None => abi::FILE_BAD_HANDLE,
+            };
+            let _ = send(a, ToChild::FileRead { req, code, buf });
+        }
+        FromChild::FileWriteReq { req, handle, buf } => {
+            let n = match a.files.get_mut(&handle) {
+                Some(file) => file.write(&buf).map(|n| n as i64).unwrap_or(abi::FILE_IO),
+                None => abi::FILE_BAD_HANDLE,
+            };
+            let _ = send(a, ToChild::FileWrite { req, n });
+        }
+        FromChild::FileSeekReq { req, handle, offset, whence } => {
+            let from = match whence {
+                abi::FILE_SEEK_SET => u64::try_from(offset).map(SeekFrom::Start).map_err(|_| abi::FILE_IO),
+                abi::FILE_SEEK_CUR => Ok(SeekFrom::Current(offset)),
+                abi::FILE_SEEK_END => Ok(SeekFrom::End(offset)),
+                _ => Err(abi::FILE_BAD_HANDLE),
+            };
+            let pos = match from {
+                Ok(from) => match a.files.get_mut(&handle) {
+                    Some(file) => file.seek(from).map(|p| p as i64).unwrap_or(abi::FILE_IO),
+                    None => abi::FILE_BAD_HANDLE,
+                },
+                Err(code) => code,
+            };
+            let _ = send(a, ToChild::FileSeek { req, pos });
+        }
+        FromChild::FileCloseReq { req, handle } => {
+            let code = if a.files.remove(&handle).is_some() { 0 } else { abi::FILE_BAD_HANDLE as i32 };
+            let _ = send(a, ToChild::FileClose { req, code });
+        }
+        FromChild::FileRemoveReq { req, path } => {
+            let code = match resolve_path(&root, &path).and_then(|p| fs::remove_file(p).map_err(|_| abi::FILE_IO)) {
+                Ok(()) => 0,
+                Err(code) => code as i32,
+            };
+            let _ = send(a, ToChild::FileRemove { req, code });
+        }
+        _ => return,
+    }
+    a.last_reply = Instant::now();
+}
+
 fn send(a: &mut Active, msg: ToChild) -> io::Result<()> {
     ipc::write(&mut a.input, &msg)
 }
@@ -108,6 +244,12 @@ fn pump(a: &mut Active) {
                     let _ = send(a, ToChild::HttpPoll { req, code, buf });
                     a.last_reply = Instant::now();
                 }
+                FromChild::FileOpenReq { .. }
+                | FromChild::FileReadReq { .. }
+                | FromChild::FileWriteReq { .. }
+                | FromChild::FileSeekReq { .. }
+                | FromChild::FileCloseReq { .. }
+                | FromChild::FileRemoveReq { .. } => answer_file(a, msg),
                 FromChild::Warning { text } => {
                     WARNINGS.with(|w| w.borrow_mut().push_back(text));
                     a.last_reply = Instant::now();
@@ -194,12 +336,16 @@ pub fn load(path: &Path) -> Result<(), String> {
     }
 
     let warnings = caps.warnings.clone();
+    let root = file_root(&caps, dir);
     ACTIVE.with(|cell| {
         *cell.borrow_mut() = Some(Active {
             child,
             input,
             output,
             caps,
+            file_root: root,
+            files: HashMap::new(),
+            next_handle: 1,
             pending: VecDeque::new(),
             last_reply: Instant::now(),
             frame: 1,
@@ -359,5 +505,46 @@ pub fn key(code: u32) -> bool {
             unload();
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_bit_picks_the_file_root() {
+        let scoped = Path::new("/sdcard/skyward/plugins/mirror");
+        assert_eq!(file_root(&Capabilities::default(), scoped), scoped);
+        let wide = skyward_plugin::capabilities(&["storage".into()]);
+        assert_eq!(file_root(&wide, scoped), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn file_paths_stay_inside_the_root() {
+        let base = std::env::temp_dir().join("skyward-plugin-runtime-path-test");
+        let _ = fs::remove_dir_all(&base);
+        let plugin = base.join("plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("a.txt"), b"hello").unwrap();
+        fs::write(base.join("outside.txt"), b"secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("outside.txt"), plugin.join("link")).unwrap();
+
+        let inside = resolve_path(&plugin, b"a.txt").unwrap();
+        assert_eq!(inside, fs::canonicalize(plugin.join("a.txt")).unwrap());
+
+        let new_file = resolve_path(&plugin, b"new.txt").unwrap();
+        assert_eq!(new_file, fs::canonicalize(&plugin).unwrap().join("new.txt"));
+
+        assert_eq!(resolve_path(&plugin, b"/etc/passwd"), Err(abi::FILE_DENIED));
+        assert_eq!(resolve_path(&plugin, b"../outside.txt"), Err(abi::FILE_DENIED));
+        assert_eq!(resolve_path(&plugin, b"link"), Err(abi::FILE_DENIED));
+
+        let whole = Path::new("/");
+        assert_eq!(resolve_path(whole, b"/etc/passwd").unwrap(), fs::canonicalize("/etc/passwd").unwrap());
+        assert_eq!(resolve_path(whole, b"../etc/passwd"), Err(abi::FILE_DENIED));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

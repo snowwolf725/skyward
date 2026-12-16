@@ -15,7 +15,6 @@ use std::fs;
 use std::io::{self, BufReader, BufWriter};
 use std::os::raw::c_void;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -135,6 +134,142 @@ unsafe extern "C" fn text_width(_data: *mut c_void, px: f32, text: *const u8, le
     .unwrap_or(0.0)
 }
 
+/// # Safety
+/// `path` must point at `len` UTF-8 bytes.
+unsafe extern "C" fn file_open(
+    _data: *mut c_void,
+    path: *const u8,
+    len: usize,
+    flags: u32,
+) -> abi::FileHandle {
+    std::panic::catch_unwind(|| {
+        if path.is_null() || len == 0 {
+            return abi::FILE_DENIED;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(path, len) };
+        let id = req();
+        let answer = ask(
+            FromChild::FileOpenReq { req: id, path: bytes.to_vec(), flags },
+            |msg| matches!(msg, ToChild::FileOpen { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::FileOpen { handle, .. }) => handle,
+            _ => abi::FILE_IO,
+        }
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+/// # Safety
+/// `buf` must point at `cap` writable bytes when `cap` is not zero.
+unsafe extern "C" fn file_read(
+    _data: *mut c_void,
+    handle: abi::FileHandle,
+    buf: *mut u8,
+    cap: usize,
+) -> i64 {
+    std::panic::catch_unwind(|| {
+        if buf.is_null() && cap > 0 {
+            return abi::FILE_IO;
+        }
+        let id = req();
+        let answer = ask(
+            FromChild::FileReadReq { req: id, handle, cap },
+            |msg| matches!(msg, ToChild::FileRead { req, .. } if *req == id),
+        );
+        let Some(ToChild::FileRead { code, buf: bytes, .. }) = answer else { return abi::FILE_IO };
+        if code > 0 && cap > 0 {
+            let out = unsafe { std::slice::from_raw_parts_mut(buf, cap) };
+            let n = (code as usize).min(cap).min(bytes.len());
+            out[..n].copy_from_slice(&bytes[..n]);
+        }
+        code
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+/// # Safety
+/// `buf` must point at `len` readable bytes when `len` is not zero.
+unsafe extern "C" fn file_write(
+    _data: *mut c_void,
+    handle: abi::FileHandle,
+    buf: *const u8,
+    len: usize,
+) -> i64 {
+    std::panic::catch_unwind(|| {
+        if buf.is_null() && len > 0 {
+            return abi::FILE_IO;
+        }
+        let bytes = if len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(buf, len) }.to_vec() };
+        let id = req();
+        let answer = ask(
+            FromChild::FileWriteReq { req: id, handle, buf: bytes },
+            |msg| matches!(msg, ToChild::FileWrite { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::FileWrite { n, .. }) => n,
+            _ => abi::FILE_IO,
+        }
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+extern "C" fn file_seek(
+    _data: *mut c_void,
+    handle: abi::FileHandle,
+    offset: i64,
+    whence: u8,
+) -> i64 {
+    std::panic::catch_unwind(|| {
+        let id = req();
+        let answer = ask(
+            FromChild::FileSeekReq { req: id, handle, offset, whence },
+            |msg| matches!(msg, ToChild::FileSeek { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::FileSeek { pos, .. }) => pos,
+            _ => abi::FILE_IO,
+        }
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+extern "C" fn file_close(_data: *mut c_void, handle: abi::FileHandle) -> i32 {
+    std::panic::catch_unwind(|| {
+        let id = req();
+        let answer = ask(
+            FromChild::FileCloseReq { req: id, handle },
+            |msg| matches!(msg, ToChild::FileClose { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::FileClose { code, .. }) => code,
+            _ => abi::FILE_IO as i32,
+        }
+    })
+    .unwrap_or(abi::FILE_IO as i32)
+}
+
+/// # Safety
+/// `path` must point at `len` UTF-8 bytes.
+unsafe extern "C" fn file_remove(_data: *mut c_void, path: *const u8, len: usize) -> i32 {
+    std::panic::catch_unwind(|| {
+        if path.is_null() || len == 0 {
+            return abi::FILE_DENIED as i32;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(path, len) };
+        let id = req();
+        let answer = ask(
+            FromChild::FileRemoveReq { req: id, path: bytes.to_vec() },
+            |msg| matches!(msg, ToChild::FileRemove { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::FileRemove { code, .. }) => code,
+            _ => abi::FILE_IO as i32,
+        }
+    })
+    .unwrap_or(abi::FILE_IO as i32)
+}
+
 extern "C" fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -191,6 +326,12 @@ static HOST: HostApi = HostApi {
     now,
     http_get,
     http_poll,
+    file_open,
+    file_read,
+    file_write,
+    file_seek,
+    file_close,
+    file_remove,
 };
 
 fn dlerror_text() -> String {
@@ -202,92 +343,97 @@ fn dlerror_text() -> String {
     }
 }
 
-fn hash(path: &str) -> u64 {
-    path.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
-}
-
-/// Shared storage is often mounted `noexec`; keep a private copy where the
-/// linker may map the library. The parent does the same check.
-fn copy_to_data(path: &Path) -> Result<PathBuf, String> {
-    let at = PathBuf::from("/data/local/tmp").join(format!("skyward-plugin-{:016x}.so", hash(&path.to_string_lossy())));
-    fs::create_dir_all("/data/local/tmp").map_err(|e| e.to_string())?;
-    fs::copy(path, &at).map_err(|e| e.to_string())?;
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+/// Copy the whole folder, not just the payload: a plug-in may load helper
+/// libraries or read assets that sit beside it. A stale copy left by a
+/// crash is removed first.
+fn copy_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
+    let at = skyward_plugin::runtime_dir(plugin_dir)?;
+    let _ = fs::remove_dir_all(&at);
+    skyward_plugin::copy_tree(plugin_dir, &at)?;
     Ok(at)
 }
 
-struct Loaded {
+/// The mapped library and, when the installed folder could not execute it,
+/// the private copy it came from. Dropping this removes both.
+struct Library {
     handle: *mut c_void,
-    exports: *const PluginExports,
-    instance: *mut c_void,
     temp: Option<PathBuf>,
 }
 
-impl Drop for Loaded {
+impl Drop for Library {
     fn drop(&mut self) {
-        unsafe {
-            if !self.instance.is_null() {
-                ((*self.exports).destroy)(self.instance);
-            }
-            libc::dlclose(self.handle);
-        }
+        unsafe { libc::dlclose(self.handle) };
         if let Some(at) = &self.temp {
-            let _ = fs::remove_file(at);
+            let _ = fs::remove_dir_all(at);
         }
     }
 }
 
-fn load(path: &Path) -> Result<Loaded, String> {
+struct Loaded {
+    // Fields drop in order: destroy the instance before the library goes
+    // away, and remove the private copy only after `dlclose`.
+    exports: *const PluginExports,
+    instance: *mut c_void,
+    _library: Library,
+}
+
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        if !self.instance.is_null() {
+            unsafe { ((*self.exports).destroy)(self.instance) };
+        }
+    }
+}
+
+/// Try the installed payload first; only a failed load pays for a copy.
+fn open_library(path: &Path) -> Result<Library, String> {
     let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "a plug-in path holds a NUL byte".to_string())?;
     let mut handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
     let mut temp = None;
     if handle.is_null() {
         let reason = dlerror_text();
-        let copied = copy_to_data(path).map_err(|e| format!("{reason}; a copy could not be made: {e}"))?;
-        let at = CString::new(copied.as_os_str().as_bytes()).map_err(|_| "a plug-in path holds a NUL byte".to_string())?;
-        handle = unsafe { libc::dlopen(at.as_ptr(), libc::RTLD_NOW) };
+        let dir = path.parent().ok_or_else(|| "a plug-in has no folder".to_string())?;
+        let copied = copy_plugin_dir(dir).map_err(|e| format!("{reason}; the folder could not be copied: {e}"))?;
+        let payload = path.file_name().ok_or_else(|| "a plug-in has no payload name".to_string())?;
+        let at = copied.join(payload);
+        if !at.is_file() {
+            let _ = fs::remove_dir_all(&copied);
+            return Err(format!("the copy has no payload at {}", at.display()));
+        }
+        let at_name = CString::new(at.as_os_str().as_bytes())
+            .map_err(|_| "a plug-in path holds a NUL byte".to_string())?;
+        handle = unsafe { libc::dlopen(at_name.as_ptr(), libc::RTLD_NOW) };
         if handle.is_null() {
-            let reason = dlerror_text();
-            let _ = fs::remove_file(&copied);
-            return Err(reason);
+            let why = dlerror_text();
+            let _ = fs::remove_dir_all(&copied);
+            return Err(format!("{reason}; the copy at {} could not be loaded: {why}", at.display()));
         }
         temp = Some(copied);
     }
+    Ok(Library { handle, temp })
+}
+
+fn load(path: &Path) -> Result<Loaded, String> {
+    let library = open_library(path)?;
     let symbol = CString::new(ENTRY_SYMBOL).expect("the entry symbol has no NUL");
-    let found = unsafe { libc::dlsym(handle, symbol.as_ptr()) };
+    let found = unsafe { libc::dlsym(library.handle, symbol.as_ptr()) };
     if found.is_null() {
-        unsafe { libc::dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
         return Err(format!("{} has no {ENTRY_SYMBOL}", path.display()));
     }
     let entry: EntryFn = unsafe { std::mem::transmute(found) };
     let exports = unsafe { entry() };
     if exports.is_null() {
-        unsafe { libc::dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
         return Err(format!("{} gave no plug-in table", path.display()));
     }
     let version = unsafe { (*exports).version };
     if version != ABI_VERSION {
-        unsafe { libc::dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
         return Err(format!("plug-in speaks ABI {version}, the recovery speaks {ABI_VERSION}"));
     }
     let instance = unsafe { ((*exports).create)(&HOST) };
     if instance.is_null() {
-        unsafe { libc::dlclose(handle) };
-        if let Some(at) = temp {
-            let _ = fs::remove_file(at);
-        }
         return Err(format!("{} could not be started", path.display()));
     }
-    Ok(Loaded { handle, exports, instance, temp })
+    Ok(Loaded { exports, instance, _library: library })
 }
 
 /// Run one plug-in until the recovery closes the channel or kills us.
@@ -320,7 +466,15 @@ pub fn run(plugin: &str) -> Result<()> {
                 let consumed = unsafe { ((*loaded.exports).key)(loaded.instance, code) != 0 };
                 send(FromChild::KeyRes { consumed });
             }
-            ToChild::TextWidth { .. } | ToChild::HttpGet { .. } | ToChild::HttpPoll { .. } => {
+            ToChild::TextWidth { .. }
+            | ToChild::HttpGet { .. }
+            | ToChild::HttpPoll { .. }
+            | ToChild::FileOpen { .. }
+            | ToChild::FileRead { .. }
+            | ToChild::FileWrite { .. }
+            | ToChild::FileSeek { .. }
+            | ToChild::FileClose { .. }
+            | ToChild::FileRemove { .. } => {
                 // An answer whose request already ended. Nothing to do.
             }
             ToChild::Shutdown => break,

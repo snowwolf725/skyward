@@ -9,9 +9,9 @@ use std::os::raw::c_void;
 
 /// The version of this boundary. Both sides refuse a mismatch.
 ///
-/// Kept at 1 while the file callbacks are still being tested: they were
-/// appended to the end of `HostApi`, so a plug-in built against the older
-/// layout still reads the same leading fields and keeps working.
+/// Kept at 1: every new callback is appended to the end of `HostApi`, so
+/// older plug-ins keep reading the same leading fields. A newer plug-in
+/// still needs a matching host before it calls the appended callbacks.
 pub const ABI_VERSION: u32 = 1;
 
 /// The symbol a plug-in's library exports to hand over its table.
@@ -22,6 +22,9 @@ pub type Color = u32;
 
 /// An opaque file handle. Only the host's file callbacks can use it.
 pub type FileHandle = i64;
+
+/// An opaque directory handle, like [`FileHandle`] but for [`HostApi::dir_next`].
+pub type DirHandle = i64;
 
 /// Flags for [`HostApi::file_open`]. Bits may be combined.
 pub const FILE_READ: u32 = 1 << 0;
@@ -35,19 +38,60 @@ pub const FILE_SEEK_SET: u8 = 0;
 pub const FILE_SEEK_CUR: u8 = 1;
 pub const FILE_SEEK_END: u8 = 2;
 
-/// Error values returned by the file callbacks.
+/// Error values returned by the file and directory callbacks.
 pub const FILE_DENIED: i64 = -1;
 pub const FILE_IO: i64 = -2;
 pub const FILE_BAD_HANDLE: i64 = -3;
+/// The caller's name buffer was too small. `DirEntry::name_len` still tells
+/// the required byte count.
+pub const FILE_NAME_TOO_LONG: i64 = -4;
+/// A pointer, length or handle was malformed.
+pub const FILE_BAD_ARG: i64 = -5;
+
+/// `DirEntry::kind` and `FileStat::kind` values.
+pub const KIND_FILE: u8 = 1;
+pub const KIND_DIR: u8 = 2;
+pub const KIND_OTHER: u8 = 3;
+
+/// Results of [`HostApi::bitmap_draw`].
+pub const IMAGE_OK: i32 = 0;
+pub const IMAGE_BAD: i32 = -1;
+pub const IMAGE_IO: i32 = -2;
+pub const IMAGE_TOO_LARGE: i32 = -3;
 
 /// A finger in the plug-in's own rectangle, not the phone's screen.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchEvent {
-    /// 0: finger down, 1: finger moved, 2: finger lifted.
+    /// 0: finger down, 1: moved, 2: lifted.
     pub kind: u8,
     pub x: f32,
     pub y: f32,
+}
+
+/// One directory item filled by [`HostApi::dir_next`]. `name_len` is a byte
+/// count and the name itself is written into the caller's buffer, so names
+/// need not be valid UTF-8 or NUL-terminated.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DirEntry {
+    pub kind: u8,
+    _pad: [u8; 3],
+    pub name_len: u32,
+    pub size: u64,
+    /// Seconds since the Unix epoch, or -1 when unavailable.
+    pub modified: i64,
+}
+
+/// Metadata filled by [`HostApi::stat`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileStat {
+    pub kind: u8,
+    _pad: [u8; 3],
+    pub size: u64,
+    /// Seconds since the Unix epoch, or -1 when unavailable.
+    pub modified: i64,
 }
 
 /// Key codes passed to a plug-in.
@@ -132,6 +176,45 @@ pub struct HostApi {
     /// Remove a file. `path` is resolved like [`HostApi::file_open`]. Returns
     /// 0, or a negative error.
     pub file_remove: unsafe extern "C" fn(data: *mut c_void, path: *const u8, len: usize) -> i32,
+
+    /// Open a directory for enumeration. `path` is resolved like
+    /// [`HostApi::file_open`]. Returns an opaque handle or a negative [`FILE_*`]
+    /// error. Entries arrive in filesystem order; the plug-in can sort them.
+    pub dir_open: unsafe extern "C" fn(data: *mut c_void, path: *const u8, len: usize) -> DirHandle,
+    /// Read the next entry. Fills `entry` and writes raw name bytes into
+    /// `name` (up to `name_cap`). Returns 1 for one entry, 0 at the end, or a
+    /// negative [`FILE_*`] error. When the buffer is too small,
+    /// [`FILE_NAME_TOO_LONG`] is returned and `entry.name_len` holds the
+    /// needed size. Symlinks are reported as [`KIND_OTHER`], never followed.
+    pub dir_next: unsafe extern "C" fn(
+        data: *mut c_void,
+        handle: DirHandle,
+        entry: *mut DirEntry,
+        name: *mut u8,
+        name_cap: usize,
+    ) -> i64,
+    /// Close a directory handle. Returns 0 or [`FILE_BAD_HANDLE`].
+    pub dir_close: unsafe extern "C" fn(data: *mut c_void, handle: DirHandle) -> i32,
+    /// Read metadata for `path`. Returns 0 and fills `info`, or a negative
+    /// [`FILE_*`] error.
+    pub stat: unsafe extern "C" fn(data: *mut c_void, path: *const u8, len: usize, info: *mut FileStat) -> i32,
+
+    /// Draw a decoded RGBA8 bitmap. The plug-in decodes the image itself and
+    /// passes `src_w * src_h * 4` bytes in `rgba`; the host copies them over a
+    /// binary IPC frame, scales them to `(w, h)` and blits at `(x, y)` inside
+    /// the plug-in rectangle. Returns [`IMAGE_OK`] or a negative image error.
+    /// Large images are refused rather than copied through the channel.
+    pub bitmap_draw: unsafe extern "C" fn(
+        data: *mut c_void,
+        x: f32,
+        y: f32,
+        w: u32,
+        h: u32,
+        src_w: u32,
+        src_h: u32,
+        rgba: *const u8,
+        len: usize,
+    ) -> i32,
 }
 
 /// What a plug-in gives the host. Each function is optional to use but the
@@ -155,3 +238,22 @@ pub struct PluginExports {
 
 /// The type of `skyward_plugin_entry`.
 pub type EntryFn = unsafe extern "C" fn() -> *const PluginExports;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    /// The appended callbacks keep every old offset stable on 64-bit targets.
+    #[test]
+    fn host_api_stays_v1_with_appended_callbacks() {
+        assert_eq!(ABI_VERSION, 1);
+        assert_eq!(offset_of!(HostApi, fill_rect), 8);
+        assert_eq!(offset_of!(HostApi, file_open), 56);
+        assert_eq!(offset_of!(HostApi, dir_open), 104);
+        assert_eq!(offset_of!(HostApi, bitmap_draw), 136);
+        assert_eq!(size_of::<HostApi>(), 144);
+        assert_eq!(size_of::<DirEntry>(), 24);
+        assert_eq!(size_of::<FileStat>(), 24);
+    }
+}

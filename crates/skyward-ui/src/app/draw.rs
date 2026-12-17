@@ -1041,7 +1041,7 @@ mod tests {
         let offers: Vec<String> = (0..20)
             .map(|k| {
                 format!(
-                    "{{\"id\":\"p{k}\",\"name\":\"Plug-in {k}\",\"version\":\"1.0\",\"screenshot\":\"default.png\",\"manifest_url\":\"https://example.test/manifest.json\",\"package_url\":\"https://example.test/p{k}.aerap\",\"package_size\":1234,\"package_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"category\":\"tools\",\"summary\":\"A longer summary that takes up another line on the page.\"}}"
+                    "{{\"id\":\"p{k}\",\"name\":\"Plug-in {k}\",\"version\":\"1.0\",\"screenshot\":\"default.png\",\"plugin_info_url\":\"https://example.test/manifest.json\",\"package_url\":\"https://example.test/p{k}.aerap\",\"package_size\":1234,\"package_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"category\":\"tools\",\"summary\":\"A longer summary that takes up another line on the page.\"}}"
                 )
             })
             .collect();
@@ -1061,7 +1061,7 @@ mod tests {
         let (f, i) = (fonts(), info());
         let state = State {
             plugin_detail: skyward_plugin::parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Short."}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Mirror","version":"1.0","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Short."}]}"#,
                 "en",
             )
             .unwrap()

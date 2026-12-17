@@ -69,8 +69,8 @@ impl App {
                     }
                     // The detail page's words come from the plug-in's own
                     // `plugin.json`, not from the store's catalogue.
-                    if !offer.manifest_url.is_empty() {
-                        effects.push(Effect::FetchManifest { id: offer.id.clone(), url: offer.manifest_url.clone() });
+                    if !offer.plugin_info_url.is_empty() {
+                        effects.push(Effect::FetchManifest { id: offer.id.clone(), url: offer.plugin_info_url.clone() });
                     }
                     return effects;
                 }
@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(app.act(Action::PlugInTab(0), 1000), vec![Effect::FetchCatalog]);
 
         let offers = skyward_plugin::parse_catalog(
-            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.0","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
             "en",
         )
         .unwrap();
@@ -1165,7 +1165,7 @@ mod tests {
         app.state.data = Data::Open;
         tap(&mut app, &f, &i, Action::Open(Screen::PlugIn));
         let offers = skyward_plugin::parse_catalog(
-            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"shots/mirror.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+            br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"shots/mirror.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
             "en",
         )
         .unwrap();
@@ -1223,7 +1223,7 @@ mod tests {
         app.state.data = Data::Open;
         app.set_store(
             skyward_plugin::parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"1.2.3","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control."}]}"#,
                 "en",
             )
             .unwrap(),
@@ -1261,7 +1261,7 @@ mod tests {
         app.state.data = Data::Open;
         app.set_store(
             skyward_plugin::parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"sample","name":"Sample","version":"1.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/sample.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"tools","summary":"Sample."}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"sample","name":"Sample","version":"1.0","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/sample.zip","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"tools","summary":"Sample."}]}"#,
                 "en",
             )
             .unwrap(),

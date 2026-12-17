@@ -6,8 +6,11 @@
 //! Every `HostApi` call is a message asking the parent to do the work.
 
 use anyhow::{Context, Result};
-use skyward_plugin::abi::{self, EntryFn, HostApi, PluginExports, TouchEvent, ABI_VERSION, ENTRY_SYMBOL};
-use skyward_plugin::ipc::{self, FromChild, ToChild};
+use skyward_plugin::abi::{
+    self, DirEntry, EntryFn, FileStat, HostApi, PluginExports, TouchEvent, ABI_VERSION, ENTRY_SYMBOL, IMAGE_BAD, IMAGE_IO,
+    IMAGE_OK,
+};
+use skyward_plugin::ipc::{self, BinaryMeta, FromChild, ToChild, MAX_BITMAP_BYTES};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -36,6 +39,12 @@ fn send(msg: FromChild) {
     if let Err(why) = IO.with(|cell| ipc::write(&mut cell.borrow_mut().output, &msg)) {
         eprintln!("plug-in cannot answer the recovery: {why}");
     }
+}
+
+/// Send a decoded bitmap in a binary frame. Unlike `send`, this reports
+/// whether the write succeeded so the C callback can return an error code.
+fn send_bitmap(meta: &BinaryMeta, pixels: &[u8]) -> bool {
+    IO.with(|cell| ipc::write_bitmap(&mut cell.borrow_mut().output, meta, pixels).is_ok())
 }
 
 fn next_message() -> io::Result<Option<ToChild>> {
@@ -312,6 +321,135 @@ unsafe extern "C" fn http_poll(id: i32, buf: *mut u8, cap: usize) -> i32 {
     .unwrap_or(-3)
 }
 
+/// # Safety
+/// `path` must point at `len` readable bytes.
+unsafe extern "C" fn dir_open(_data: *mut c_void, path: *const u8, len: usize) -> abi::DirHandle {
+    std::panic::catch_unwind(|| {
+        if path.is_null() || len == 0 {
+            return abi::FILE_DENIED;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(path, len) };
+        let id = req();
+        let answer = ask(
+            FromChild::DirOpenReq { req: id, path: bytes.to_vec() },
+            |msg| matches!(msg, ToChild::DirOpen { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::DirOpen { handle, .. }) => handle,
+            _ => abi::FILE_IO,
+        }
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+/// # Safety
+/// `entry` and `name` must be writable; `name` must hold `name_cap` bytes.
+unsafe extern "C" fn dir_next(
+    _data: *mut c_void,
+    handle: abi::DirHandle,
+    entry: *mut DirEntry,
+    name: *mut u8,
+    name_cap: usize,
+) -> i64 {
+    std::panic::catch_unwind(|| {
+        if entry.is_null() || name.is_null() {
+            return abi::FILE_BAD_ARG;
+        }
+        let id = req();
+        let answer = ask(
+            FromChild::DirNextReq { req: id, handle, name_cap },
+            |msg| matches!(msg, ToChild::DirNext { req, .. } if *req == id),
+        );
+        let Some(ToChild::DirNext { status, kind, name_len, name: bytes, size, modified, .. }) = answer else {
+            return abi::FILE_IO;
+        };
+        let mut filled = DirEntry::default();
+        filled.kind = kind;
+        filled.name_len = name_len;
+        filled.size = size;
+        filled.modified = modified;
+        unsafe { std::ptr::write(entry, filled) };
+        if status == 1 {
+            let n = bytes.len().min(name_cap);
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, n) };
+        }
+        status
+    })
+    .unwrap_or(abi::FILE_IO)
+}
+
+extern "C" fn dir_close(_data: *mut c_void, handle: abi::DirHandle) -> i32 {
+    std::panic::catch_unwind(|| {
+        let id = req();
+        let answer = ask(
+            FromChild::DirCloseReq { req: id, handle },
+            |msg| matches!(msg, ToChild::DirClose { req, .. } if *req == id),
+        );
+        match answer {
+            Some(ToChild::DirClose { code, .. }) => code,
+            _ => abi::FILE_IO as i32,
+        }
+    })
+    .unwrap_or(abi::FILE_IO as i32)
+}
+
+/// # Safety
+/// `path` must point at `len` readable bytes; `info` must be writable.
+unsafe extern "C" fn stat(_data: *mut c_void, path: *const u8, len: usize, info: *mut FileStat) -> i32 {
+    std::panic::catch_unwind(|| {
+        if path.is_null() || len == 0 || info.is_null() {
+            return abi::FILE_BAD_ARG as i32;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(path, len) };
+        let id = req();
+        let answer = ask(
+            FromChild::StatReq { req: id, path: bytes.to_vec() },
+            |msg| matches!(msg, ToChild::Stat { req, .. } if *req == id),
+        );
+        let Some(ToChild::Stat { status, kind, size, modified, .. }) = answer else {
+            return abi::FILE_IO as i32;
+        };
+        let mut filled = FileStat::default();
+        filled.kind = kind;
+        filled.size = size;
+        filled.modified = modified;
+        unsafe { std::ptr::write(info, filled) };
+        status
+    })
+    .unwrap_or(abi::FILE_IO as i32)
+}
+
+/// # Safety
+/// `rgba` must point at `len` readable bytes when `len` is not zero, and
+/// `len` must be `src_w * src_h * 4`.
+unsafe extern "C" fn bitmap_draw(
+    _data: *mut c_void,
+    x: f32,
+    y: f32,
+    w: u32,
+    h: u32,
+    src_w: u32,
+    src_h: u32,
+    rgba: *const u8,
+    len: usize,
+) -> i32 {
+    std::panic::catch_unwind(|| {
+        if rgba.is_null() || w == 0 || h == 0 || len == 0 || len > MAX_BITMAP_BYTES {
+            return IMAGE_BAD;
+        }
+        let expected = (src_w as usize)
+            .checked_mul(src_h as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if expected != Some(len) {
+            return IMAGE_BAD;
+        }
+        let pixels = unsafe { std::slice::from_raw_parts(rgba, len) };
+        let meta = BinaryMeta::BitmapDraw { req: req(), x, y, w, h, src_w, src_h, len: len as u64 };
+        if send_bitmap(&meta, pixels) { IMAGE_OK } else { IMAGE_IO }
+    })
+    .unwrap_or(IMAGE_BAD)
+}
+
 static HOST: HostApi = HostApi {
     version: ABI_VERSION,
     fill_rect,
@@ -326,6 +464,11 @@ static HOST: HostApi = HostApi {
     file_seek,
     file_close,
     file_remove,
+    dir_open,
+    dir_next,
+    dir_close,
+    stat,
+    bitmap_draw,
 };
 
 fn dlerror_text() -> String {
@@ -468,7 +611,11 @@ pub fn run(plugin: &str) -> Result<()> {
             | ToChild::FileWrite { .. }
             | ToChild::FileSeek { .. }
             | ToChild::FileClose { .. }
-            | ToChild::FileRemove { .. } => {
+            | ToChild::FileRemove { .. }
+            | ToChild::DirOpen { .. }
+            | ToChild::DirNext { .. }
+            | ToChild::DirClose { .. }
+            | ToChild::Stat { .. } => {
                 // An answer whose request already ended. Nothing to do.
             }
             ToChild::Shutdown => break,

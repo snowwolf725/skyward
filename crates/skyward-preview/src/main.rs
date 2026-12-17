@@ -225,7 +225,7 @@ fn main() -> Result<()> {
             dir: None,
             version: "0.1.3".into(),
             screenshot: String::new(),
-            manifest_url: String::new(),
+            plugin_info_url: String::new(),
             install_url: String::new(),
             package_size: 0,
             package_sha256: String::new(),
@@ -242,7 +242,7 @@ fn main() -> Result<()> {
             dir: None,
             version: String::new(),
             screenshot: String::new(),
-            manifest_url: String::new(),
+            plugin_info_url: String::new(),
             install_url: String::new(),
             package_size: 0,
             package_sha256: String::new(),
@@ -287,11 +287,11 @@ fn main() -> Result<()> {
         if name == "08-plugin-store-light" {
             app.state.store = skyward_plugin::parse_catalog(
                 br#"{"schema":1,"plugins":[
-                    {"id":"mirror","name":"Skyward Mirror","version":"0.3.1","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Control Skyward Recovery from a browser over Wi-Fi or USB."},
-                    {"id":"settings-backup","name":"Skyward Settings Backup","version":"0.2.1","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/backup.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"backup","summary":"Back up Skyward Recovery preferences."},
-                    {"id":"browser","name":"Skyward Browser","version":"1.5.6","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/browser.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Browse the web directly in recovery."},
-                    {"id":"gallery","name":"Skyward Gallery","version":"1.0.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/gallery.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"multimedia","summary":"Browse photos and Skyward screenshots."},
-                    {"id":"doom","name":"Skyward Doom","version":"1.0.0","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/doom.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"games","summary":"Play Doom directly in Skyward Recovery."}
+                    {"id":"mirror","name":"Skyward Mirror","version":"0.3.1","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Control Skyward Recovery from a browser over Wi-Fi or USB."},
+                    {"id":"settings-backup","name":"Skyward Settings Backup","version":"0.2.1","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/backup.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"backup","summary":"Back up Skyward Recovery preferences."},
+                    {"id":"browser","name":"Skyward Browser","version":"1.5.6","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/browser.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Browse the web directly in recovery."},
+                    {"id":"gallery","name":"Skyward Gallery","version":"1.0.0","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/gallery.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"multimedia","summary":"Browse photos and Skyward screenshots."},
+                    {"id":"doom","name":"Skyward Doom","version":"1.0.0","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/doom.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"games","summary":"Play Doom directly in Skyward Recovery."}
                 ]}"#,
                 "en",
             )
@@ -300,7 +300,7 @@ fn main() -> Result<()> {
         }
         if name.starts_with("08-plugin-detail") {
             let offers = skyward_plugin::parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"0.3.1","description":"Control Skyward Recovery from a browser over Wi-Fi or USB.\n\nUse a browser on another device. USB launchers are available for Windows, Linux and macOS.","screenshot":"shots/mirror.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control for Skyward Recovery."}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"mirror","name":"Skyward Mirror","version":"0.3.1","description":"Control Skyward Recovery from a browser over Wi-Fi or USB.\n\nUse a browser on another device. USB launchers are available for Windows, Linux and macOS.","screenshot":"shots/mirror.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control for Skyward Recovery."}]}"#,
                 "en",
             )
             .map_err(anyhow::Error::msg)

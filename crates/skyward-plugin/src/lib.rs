@@ -56,7 +56,7 @@ pub struct Entry {
     /// The store's screenshot, as it named it: a path or a full URL.
     pub screenshot: String,
     /// Where the store keeps this plug-in's own `plugin.json`.
-    pub manifest_url: String,
+    pub plugin_info_url: String,
     /// Where the store keeps the package an Install button would fetch.
     pub install_url: String,
     /// The summary and description read from that manifest for the chosen
@@ -185,7 +185,7 @@ struct Offer {
     category: String,
     summary: String,
     screenshot: String,
-    manifest_url: String,
+    plugin_info_url: String,
     package_url: String,
     package_size: u64,
     package_sha256: String,
@@ -215,7 +215,7 @@ pub fn parse_catalog(bytes: &[u8], locale: &str) -> Result<Vec<Entry>, String> {
             dir: None,
             version: offer.version,
             screenshot: offer.screenshot,
-            manifest_url: offer.manifest_url,
+            plugin_info_url: offer.plugin_info_url,
             install_url: offer.package_url,
             package_size: offer.package_size,
             package_sha256: offer.package_sha256,
@@ -418,7 +418,7 @@ pub fn discover(root: &Path, locale: &str) -> Vec<Entry> {
             dir: Some(folder.path()),
             version: manifest.version,
             screenshot: String::new(),
-            manifest_url: String::new(),
+            plugin_info_url: String::new(),
             install_url: String::new(),
             package_size: 0,
             package_sha256: String::new(),
@@ -518,9 +518,9 @@ mod tests {
         "schema": 1,
         "generated": "2026-10-31T20:05:16Z",
         "plugins": [
-            {"id":"mirror","name":"Skyward Mirror","version":"0.3.1","screenshot":"default.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control for Skyward Recovery."},
-            {"id":"settings-backup","name":"Skyward Settings Backup","version":"1.0.0","screenshot":"backup.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/backup.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"backup","summary":"Back up Skyward Recovery preferences."},
-            {"id":"browser","name":"Skyward Browser","version":"2.0.0","screenshot":"browser.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/browser.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Browse the web directly in recovery."}
+            {"id":"mirror","name":"Skyward Mirror","version":"0.3.1","screenshot":"default.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/mirror.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Remote control for Skyward Recovery."},
+            {"id":"settings-backup","name":"Skyward Settings Backup","version":"1.0.0","screenshot":"backup.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/backup.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"backup","summary":"Back up Skyward Recovery preferences."},
+            {"id":"browser","name":"Skyward Browser","version":"2.0.0","screenshot":"browser.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/browser.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"network","summary":"Browse the web directly in recovery."}
         ]
     }"#;
 
@@ -535,7 +535,7 @@ mod tests {
         assert_eq!(backup.icon, Icon::Folder);
         let mirror = store.iter().find(|e| e.id == "mirror").unwrap();
         assert_eq!(mirror.version, "0.3.1");
-        assert_eq!(mirror.manifest_url, "https://example.test/manifest.json");
+        assert_eq!(mirror.plugin_info_url, "https://example.test/manifest.json");
         assert_eq!(mirror.screenshot, "default.png");
         assert_eq!(mirror.install_url, "https://example.test/mirror.aerap");
         assert_eq!(backup.screenshot, "backup.png");
@@ -556,7 +556,7 @@ mod tests {
                     "version": "0.1.0",
                     "category": "tools",
                     "summary": "Skyward Plugin Example.",
-                    "manifest_url": "https://raw.githubusercontent.com/snowwolf725/skyward_plugin_example/refs/heads/main/resources/plugin.json",
+                    "plugin_info_url": "https://raw.githubusercontent.com/snowwolf725/skyward_plugin_example/refs/heads/main/resources/plugin.json",
                     "package_url": "https://github.com/snowwolf725/skyward_plugin_example/releases/download/v0.1.0/skyward-plugin-example-0.1.0.zip",
                     "package_size": 157842,
                     "package_sha256": "809810e7624d6bd00642a1f2a57dfeee4bc203be7e45b95b84da6aec08f1cde8"
@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(example.detail, "Skyward Plugin Example.");
         assert_eq!(example.icon, Icon::Terminal);
         assert_eq!(example.screenshot, "https://raw.githubusercontent.com/snowwolf725/skyward_plugin_example/refs/heads/main/resources/Screenshot.png");
-        assert_eq!(example.manifest_url, "https://raw.githubusercontent.com/snowwolf725/skyward_plugin_example/refs/heads/main/resources/plugin.json");
+        assert_eq!(example.plugin_info_url, "https://raw.githubusercontent.com/snowwolf725/skyward_plugin_example/refs/heads/main/resources/plugin.json");
         assert_eq!(example.install_url, "https://github.com/snowwolf725/skyward_plugin_example/releases/download/v0.1.0/skyward-plugin-example-0.1.0.zip");
         assert_eq!(example.package_size, 157842);
         assert_eq!(example.package_sha256, "809810e7624d6bd00642a1f2a57dfeee4bc203be7e45b95b84da6aec08f1cde8");
@@ -599,7 +599,7 @@ mod tests {
         assert!(parse_catalog(br#"{"schema":2,"plugins":[]}"#, "en").is_err());
         assert_eq!(
             parse_catalog(
-                br#"{"schema":1,"plugins":[{"id":"","name":"None","version":"1","screenshot":"none.png","manifest_url":"https://example.test/manifest.json","package_url":"https://example.test/a.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"tools","summary":"None"}]}"#,
+                br#"{"schema":1,"plugins":[{"id":"","name":"None","version":"1","screenshot":"none.png","plugin_info_url":"https://example.test/manifest.json","package_url":"https://example.test/a.aerap","package_size":1234,"package_sha256":"0000000000000000000000000000000000000000000000000000000000000000","category":"tools","summary":"None"}]}"#,
                 "en"
             )
             .unwrap()
@@ -621,7 +621,7 @@ mod tests {
             dir: None,
             version: String::new(),
             screenshot: String::new(),
-            manifest_url: String::new(),
+            plugin_info_url: String::new(),
             install_url: String::new(),
             package_size: 0,
             package_sha256: String::new(),

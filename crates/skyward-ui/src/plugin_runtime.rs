@@ -10,19 +10,20 @@ use crate::canvas::Canvas;
 use crate::color::Rgba;
 use crate::font::Fonts;
 use crate::plugin_net;
-use skyward_plugin::abi::{self, FileHandle, TouchEvent};
-use skyward_plugin::ipc::{self, FromChild, ToChild};
+use skyward_plugin::abi::{self, DirHandle, FileHandle, TouchEvent};
+use skyward_plugin::ipc::{self, FromChild, ToChild, MAX_BITMAP_BYTES};
 use skyward_plugin::{Capabilities, CAP_STORAGE};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, ReadDir};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// How long the child has to load its library and answer Ready.
 const READY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -43,6 +44,12 @@ struct Active {
     /// Files opened for the plug-in, keyed by the opaque handles we gave it.
     files: HashMap<FileHandle, File>,
     next_handle: FileHandle,
+    /// Open directories, keyed by the opaque handles given to the plug-in.
+    dirs: HashMap<DirHandle, ReadDir>,
+    next_dir_handle: DirHandle,
+    /// Incremental IPC reader; keeps partial JSON or bitmap frames across
+    /// polls of the non-blocking channel.
+    decoder: ipc::Decoder,
     /// Messages that need the canvas or a caller's answer, kept until then.
     pending: VecDeque<FromChild>,
     last_reply: Instant,
@@ -149,6 +156,141 @@ fn open_file(root: &Path, raw: &[u8], flags: u32) -> Result<File, i64> {
         .map_err(|_| abi::FILE_IO)
 }
 
+fn kind_of(meta: &fs::Metadata) -> u8 {
+    if meta.is_file() {
+        abi::KIND_FILE
+    } else if meta.is_dir() {
+        abi::KIND_DIR
+    } else {
+        abi::KIND_OTHER
+    }
+}
+
+fn modified_of(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .and_then(|age| i64::try_from(age.as_secs()).ok())
+        .unwrap_or(-1)
+}
+
+/// Answer directory and stat requests. Like file requests, these never need
+/// the canvas and are handled inside `pump`.
+fn answer_dir(a: &mut Active, msg: FromChild) {
+    let root = a.file_root.clone();
+    match msg {
+        FromChild::DirOpenReq { req, path } => {
+            let handle = match resolve_path(&root, &path).and_then(|dir| fs::read_dir(dir).map_err(|_| abi::FILE_IO)) {
+                Ok(iter) => {
+                    let id = a.next_dir_handle;
+                    a.next_dir_handle = a.next_dir_handle.wrapping_add(1).max(1);
+                    a.dirs.insert(id, iter);
+                    id
+                }
+                Err(code) => code,
+            };
+            let _ = send(a, ToChild::DirOpen { req, handle });
+        }
+        FromChild::DirNextReq { req, handle, name_cap } => {
+            let (status, kind, name_len, name, size, modified) = match a.dirs.get_mut(&handle) {
+                None => (abi::FILE_BAD_HANDLE, 0, 0, Vec::new(), 0, -1),
+                Some(iter) => match iter.next() {
+                    None => (0, 0, 0, Vec::new(), 0, -1),
+                    Some(Err(_)) => (abi::FILE_IO, 0, 0, Vec::new(), 0, -1),
+                    Some(Ok(entry)) => {
+                        let file_name = entry.file_name();
+                        let raw = file_name.as_os_str().as_bytes();
+                        let meta = entry.metadata().ok();
+                        let kind = entry
+                            .file_type()
+                            .map(|kind| {
+                                if kind.is_file() {
+                                    abi::KIND_FILE
+                                } else if kind.is_dir() {
+                                    abi::KIND_DIR
+                                } else {
+                                    abi::KIND_OTHER
+                                }
+                            })
+                            .unwrap_or(abi::KIND_OTHER);
+                        let name_len = u32::try_from(raw.len()).unwrap_or(u32::MAX);
+                        if raw.len() > name_cap {
+                            (abi::FILE_NAME_TOO_LONG, kind, name_len, Vec::new(), 0, -1)
+                        } else {
+                            let (size, modified) = meta
+                                .as_ref()
+                                .map(|m| (m.len(), modified_of(m)))
+                                .unwrap_or((0, -1));
+                            (1, kind, name_len, raw.to_vec(), size, modified)
+                        }
+                    }
+                },
+            };
+            let _ = send(a, ToChild::DirNext { req, status, kind, name_len, name, size, modified });
+        }
+        FromChild::DirCloseReq { req, handle } => {
+            let code = if a.dirs.remove(&handle).is_some() { 0 } else { abi::FILE_BAD_HANDLE as i32 };
+            let _ = send(a, ToChild::DirClose { req, code });
+        }
+        FromChild::StatReq { req, path } => {
+            let filled = resolve_path(&root, &path)
+                .and_then(|p| fs::metadata(p).map_err(|_| abi::FILE_IO))
+                .ok();
+            let (status, kind, size, modified) = match filled {
+                Some(meta) => (0, kind_of(&meta), meta.len(), modified_of(&meta)),
+                None => (abi::FILE_IO as i32, 0, 0, -1),
+            };
+            let _ = send(a, ToChild::Stat { req, status, kind, size, modified });
+        }
+        _ => return,
+    }
+    a.last_reply = Instant::now();
+}
+
+struct Bitmap {
+    x: f32,
+    y: f32,
+    w: u32,
+    h: u32,
+    src_w: u32,
+    src_h: u32,
+    pixels: Vec<u8>,
+}
+
+/// Copy decoded RGBA8 pixels into a layer, scaling to the plug-in's wanted
+/// size, then composite it at the requested position. Nearest-neighbour is
+/// deliberate: it is cheap and keeps the transport format simple.
+fn draw_bitmap(canvas: &mut Canvas, ox: f32, oy: f32, bitmap: Bitmap) {
+    let Bitmap { x, y, w, h, src_w, src_h, pixels } = bitmap;
+    let expected = (src_w as usize).checked_mul(src_h as usize).and_then(|n| n.checked_mul(4));
+    if w == 0 || h == 0 || expected != Some(pixels.len()) {
+        return;
+    }
+    let layer = if w == src_w && h == src_h {
+        Canvas::from_rgba(w, h, pixels)
+    } else {
+        let needed = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4));
+        let Some(needed) = needed else { return };
+        if needed > MAX_BITMAP_BYTES {
+            return;
+        }
+        let mut scaled = vec![0u8; needed];
+        for dy in 0..h as usize {
+            let sy = (dy * src_h as usize / h as usize).min(src_h as usize - 1);
+            for dx in 0..w as usize {
+                let sx = (dx * src_w as usize / w as usize).min(src_w as usize - 1);
+                let from = (sy * src_w as usize + sx) * 4;
+                let to = (dy * w as usize + dx) * 4;
+                scaled[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+            }
+        }
+        Canvas::from_rgba(w, h, scaled)
+    };
+    // A decoded picture covers its rectangle. Copy RGBA bytes directly so
+    // the caller's alpha survives; `lay` mixes alpha with the page instead.
+    canvas.blit_at(&layer, (x + ox).max(0.0) as u32, (y + oy).max(0.0) as u32);
+}
+
 /// Answer a file request. These never need the canvas, so they are handled
 /// in the same pump that handles the network requests.
 fn answer_file(a: &mut Active, msg: FromChild) {
@@ -229,7 +371,7 @@ fn pump(a: &mut Active) {
         return;
     }
     loop {
-        match ipc::read::<_, FromChild>(&mut a.output) {
+        match a.decoder.poll::<_, FromChild>(&mut a.output) {
             Ok(Some(msg)) => match msg {
                 FromChild::HttpGetReq { req, url } => {
                     // The only network gate: without the permission the
@@ -250,6 +392,10 @@ fn pump(a: &mut Active) {
                 | FromChild::FileSeekReq { .. }
                 | FromChild::FileCloseReq { .. }
                 | FromChild::FileRemoveReq { .. } => answer_file(a, msg),
+                FromChild::DirOpenReq { .. }
+                | FromChild::DirNextReq { .. }
+                | FromChild::DirCloseReq { .. }
+                | FromChild::StatReq { .. } => answer_dir(a, msg),
                 FromChild::Warning { text } => {
                     WARNINGS.with(|w| w.borrow_mut().push_back(text));
                     a.last_reply = Instant::now();
@@ -346,6 +492,9 @@ pub fn load(path: &Path) -> Result<(), String> {
             file_root: root,
             files: HashMap::new(),
             next_handle: 1,
+            dirs: HashMap::new(),
+            next_dir_handle: 1,
+            decoder: ipc::Decoder::default(),
             pending: VecDeque::new(),
             last_reply: Instant::now(),
             frame: 1,
@@ -437,6 +586,9 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
                 FromChild::TextWidthReq { req, px, text } => {
                     let width = canvas.text_width(&fonts.body, &text, px);
                     let _ = send(a, ToChild::TextWidth { req, width });
+                }
+                FromChild::BitmapDraw { x, y, w, h, src_w, src_h, pixels, .. } => {
+                    draw_bitmap(canvas, ox, oy, Bitmap { x, y, w, h, src_w, src_h, pixels });
                 }
                 FromChild::FrameDone { .. } => a.last_reply = Instant::now(),
                 other => a.pending.push_back(other),
@@ -546,5 +698,28 @@ mod tests {
         assert_eq!(resolve_path(whole, b"../etc/passwd"), Err(abi::FILE_DENIED));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bitmap_is_scaled_and_blitted_into_the_plugin_rectangle() {
+        let mut canvas = Canvas::filled(4, 4, Rgba { r: 0, g: 0, b: 0, a: 0 });
+        let red = vec![255, 0, 0, 255];
+        draw_bitmap(
+            &mut canvas,
+            0.0,
+            0.0,
+            Bitmap { x: 1.0, y: 2.0, w: 2, h: 2, src_w: 1, src_h: 1, pixels: red },
+        );
+        let data = canvas.pixels();
+        for y in 0..4 {
+            for x in 0..4 {
+                let at = (y * 4 + x) * 4;
+                if (1..3).contains(&x) && (2..4).contains(&y) {
+                    assert_eq!(&data[at..at + 4], &[255, 0, 0, 255], "pixel at {x},{y}");
+                } else {
+                    assert_eq!(data[at + 3], 0, "outside the bitmap at {x},{y}");
+                }
+            }
+        }
     }
 }

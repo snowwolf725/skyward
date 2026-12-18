@@ -204,35 +204,41 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Input as app/input.rs
+    participant Panel as input.rs / slots.rs
+    participant App as app/input.rs
     participant Runtime as plugin_runtime 父行程
     participant Child as plugin-host 子行程
     participant Plugin as payload.so
 
-    Input->>Runtime: 觸控事件 Down 或 Move 或 Up
-    Runtime->>Runtime: 扣除 ox 與 oy 轉為局部座標
-    Runtime->>Child: ToChild::Touch
-    Child->>Plugin: exports.touch(instance, event)
-    Plugin-->>Child: consumed 0 或 1
+    Panel->>App: Event::TouchFrame(一個 SYN_REPORT 的全部手指)
+    App->>App: 留下落在外掛矩形內的手指<br/>扣除 ox 與 oy 並填入 finger 與 count
+    App->>Runtime: touch_frame(&[TouchEvent])
+    Runtime->>Child: ToChild::TouchFrame { points }
+    loop 每一根手指
+        Child->>Plugin: exports.touch(instance, event)
+    end
+    Plugin-->>Child: 任一手指 consumed 0 或 1
     Child-->>Runtime: FromChild::TouchRes
     alt 50 ms 內收到應答
-        Runtime-->>Input: 依 consumed 決定是否消費
+        Runtime-->>App: 依 consumed 決定是否消費
     else 應答逾時
-        Runtime-->>Input: 視為未消費，不殺外掛
+        Runtime-->>App: 視為未消費，不殺外掛
     end
-    Note over Input,Runtime: 點擊上方返回列 y 小於 oy 時不送給外掛<br/>UI 仍可正常返回
+    Note over App,Runtime: 點擊上方返回列 y 小於 oy 時不送給外掛<br/>UI 仍可正常返回
 ```
 
-- **觸控**（`app/input.rs`，僅 `Screen::PlugInRuntime`）：
+- **觸控**（`skyward/src/input.rs` → `skyward-ui/src/app/input.rs`，僅 `Screen::PlugInRuntime`）：
+  - 底層本來就支援多指：一個 `SYN_REPORT` 內的變化由 `Slots::report()` 一次回傳，現在包成 `Event::TouchFrame(Vec<Touch>, at)`，不再逐指拆成獨立事件。
   - 原點 `(ox, oy) = (margin, content_top(theme))`。
-  - 僅追蹤一個手指；按下位置必須在 `y >= oy` 且目前沒有按住的手指。
-  - 送出局部座標：
-    - `Touch::Down` → `TouchEvent { kind: 0, x: x - ox, y: y - oy }`
-    - `Touch::Move` → `TouchEvent { kind: 1, x: x - ox, y: y - oy }`
-    - `Touch::Up` → `TouchEvent { kind: 2, x: 0.0, y: 0.0 }`
-  - 父行程送 `ToChild::Touch`，在 `REPLY_TIMEOUT`（50 ms）內等待 `FromChild::TouchRes { consumed }`。
-  - 若沒有在時限內收到，按「未消費」處理（不殺外掛）；若通道已死則清理。
-  - 點擊上方返回列（`y < oy`）不會送給外掛，UI 仍可正常返回。
+  - `App::touch()` 仍是單指入口，內部轉呼叫 `App::touches()`；`touches()` 處理完一整幀後只呼叫一次 `plugin_runtime::touch_frame()`。
+  - `plugin_touches: BTreeSet<u32>` 記錄目前由外掛持有的所有手指（改自原本的 `plugin_touch: Option<u32>`）：
+    - `Touch::Down` 落在 `y >= oy` → 加入集合，`kind: 0`。
+    - `Touch::Move` 且手指在集合中 → `kind: 1`，座標扣掉 `(ox, oy)`。
+    - `Touch::Up` 且手指在集合中 → 移除，`kind: 2`，座標為 `(0, 0)`。
+    - 落在上方返回列的手指仍交給 UI，可正常按 `<` 返回。
+  - `TouchEvent` 新增 `finger`（觸控面板 slot 索引）與 `count`（此刻外掛持有的手指數；`up` 為移除後的數量）。兩欄放在原本 3 bytes padding 內，結構仍是 12 bytes，`kind/x/y` 偏移不變，舊外掛無須重編也能正確讀取。
+  - 父行程送 `ToChild::TouchFrame`，子行程依序呼叫同一個 `exports.touch`，以「任一手指消費」回一次 `TouchRes`；一次手勢只有一次 IPC 往返。
+  - 50 ms 應答窗口與死亡後卸載邏輯不變；若外掛在觸控回調內做耗時同步操作，仍可能逾時。
 
 #### 按鍵
 
@@ -545,13 +551,16 @@ unsafe extern "C" fn() -> *const PluginExports
 ```rust
 #[repr(C)]
 struct TouchEvent {
-    kind: u8, // 0 = 按下, 1 = 移動, 2 = 抬起
+    kind: u8,   // 0 = 按下, 1 = 移動, 2 = 抬起
+    finger: u8, // 觸控面板 slot 索引；抬起後可能被別的手指重用
+    count: u8,  // 此刻外掛持有的手指數；up 為移除後的數量
+    _pad: [u8; 1],
     x: f32,
     y: f32,
 }
 ```
 
-座標是外掛矩形內的局部座標；顏色為 `0xAARRGGBB`。
+`finger` 與 `count` 佔用舊版 3 bytes padding，`TouchEvent` 仍為 12 bytes，`kind/x/y` 偏移不變。外掛可用 `TouchEvent::new()` 建構，不需知道 `_pad`。若要自己做縮放手勢，請以 `finger` 為 key 記錄各指位置，不要假設 slot 0/1 永久代表同一根手指。座標是外掛矩形內的局部座標；顏色為 `0xAARRGGBB`。
 
 ### 5.3 佈局與相容性
 
@@ -561,6 +570,7 @@ struct TouchEvent {
   - `offset_of!(HostApi, dir_open) == 104`
   - `offset_of!(HostApi, bitmap_draw) == 136`
   - `size_of::<HostApi>() == 144`
+  - `size_of::<TouchEvent>() == 12`，`offset_of!(TouchEvent, finger) == 1`、`count == 2`、`x == 4`、`y == 8`
   - `ABI_VERSION == 1`
 - 檔案回調是追加在 `HostApi` 尾端；但 `now` 是從中間移除，**其後欄位（`http_get`、`http_poll`、`file_*`）的偏移全部前移 8 bytes**。
 - 因此雖然版本號仍是 1，新回調仍追加在尾端；舊外掛在新宿主上可讀原本欄位，但**新外掛在舊宿主上呼叫追加回調會越界**。使用新回調的外掛必須與目前宿主一起重編／部署；`skyward_plugin_example` 下兩個範例外掛已同步為新版 `abi.rs`。
@@ -596,7 +606,8 @@ flowchart LR
 | 訊息 | 欄位 | 含義 |
 |---|---|---|
 | `frame` | `id, w, h` | 要求渲染一幀，`id` 會回傳於 `frame_done` |
-| `touch` | `kind, x, y` | 轉發觸控事件 |
+| `touch` | `kind, finger, count, x, y` | 轉發單一手指事件（保留給舊的單事件呼叫） |
+| `touch_frame` | `points: Vec<TouchPoint>` | 一次轉發同一個 `SYN_REPORT` 的全部手指；`TouchPoint` 欄位為 `kind, finger, count, x, y` |
 | `key` | `code` | 轉發按鍵碼 |
 | `text_width` | `req, width` | `text_width_req` 的應答 |
 | `http_get` | `req, id` | `http_get_req` 的應答；`id = 0` 表示被拒絕或無法啟動 |
@@ -637,7 +648,7 @@ flowchart LR
 | `dir_close_req` | `req, handle` | 請求關閉目錄句柄 |
 | `stat_req` | `req, path` | 請求檔案中繼資料 |
 | `bitmap_draw` | `req, x, y, w, h, src_w, src_h` + 二進位 RGBA | 繪製外掛自行解碼的點陣圖 |
-| `touch_res` | `consumed` | 是否消費觸控 |
+| `touch_res` | `consumed` | 是否消費觸控；`touch_frame` 為整幀中任一手指消費 |
 | `key_res` | `consumed` | 是否消費按鍵 |
 | `warning` | `text` | 子行程警告；目前子行程未主動送出，未知權限警告由父行程直接產生 |
 
@@ -841,7 +852,8 @@ flowchart TD
 ```mermaid
 flowchart LR
     Act["app/act.rs"] -->|load 或 say| Runtime["plugin_runtime"]
-    Input["app/input.rs"] -->|touch 與 key| Runtime
+    Panel["input.rs / slots.rs"] -->|Event::TouchFrame| App["app/input.rs"]
+    App -->|touch_frame 與 key| Runtime
     Nav["app/nav.rs"] -->|unload| Runtime
     Pages["pages.rs::plugin_runtime"] -->|draw| Runtime
     Runtime -->|成功開啟| Screen["Screen::PlugInRuntime"]
@@ -854,7 +866,8 @@ flowchart LR
 ```
 
 - `app/act.rs`：`Action::PlugInView(index)` 在已安裝分頁取得 `runtime_path()` 並呼叫 `plugin_runtime::load()`；成功 `open(Screen::PlugInRuntime)`，失敗 `say(&why)`。
-- `app/input.rs`：執行頁觸控先扣掉 `(margin, content_top)` 再送 `TouchEvent`；按鍵映射為 ABI key code 先交給外掛。
+- `skyward/src/input.rs`：每個 `SYN_REPORT` 的所有手指包成 `Event::TouchFrame`，不再逐指拆開。
+- `app/input.rs`：執行頁觸控先扣掉 `(margin, content_top)`、填入 `finger/count`，再將同一幀所有手指一次送到外掛；按鍵映射為 ABI key code 先交給外掛。
 - `app/nav.rs`：離開 `Screen::PlugInRuntime` 時呼叫 `plugin_runtime::unload()` 並清除按住的觸控狀態。
 - `pages.rs::plugin_runtime()`：每幀呼叫 `plugin_runtime::draw()`；若回傳 `false`，以 `plugin_runtime::error()` 或 `RUNTIME_EMPTY` 文案置中顯示。
 - `skyward/src/ui.rs`：
@@ -899,6 +912,7 @@ cargo ndk -t arm64-v8a --platform 30 clippy --workspace --all-targets -- -D warn
 5. **ABI 版本策略**：版本號維持 1，新回調都追加在尾端；舊外掛在新宿主上仍可讀原本欄位，但新外掛若在舊宿主上呼叫追加回調會越界。任何使用新回調的外掛都必須與目前宿主一起重編／部署；正式發佈前應考慮升版做能力協商。
 6. **錯誤提示路徑**：`draw`/`touch`/`key` 觸發的錯誤會先 `unload()`，而 `unload()` 會清空 `ERROR`，因此執行期錯誤提示可能只看到佔位文字而非具體原因（見第 4.8 節註記）。
 7. **noexec 副本**：整目錄複製能支援同目錄輔助檔案，但只讀取安裝目錄的快照；副本中的修改不會回寫原插件目錄，並在結束時刪除。
+8. **多指手勢由外掛自行實現**：宿主已把同一 `SYN_REPORT` 的全部手指與 `finger/count` 送到外掛，但雙指縮放、旋轉等運算仍在外掛內完成。縮放時若每次重新呼叫 `bitmap_draw`，整張 RGBA 仍會重新走二進位 IPC；順暢度可取決於圖片大小，後續可考慮點陣圖快取句柄與來源/目的矩形繪製。
 
 後續方向（二期可選）：
 

@@ -594,9 +594,19 @@ pub fn run(plugin: &str) -> Result<()> {
                 unsafe { ((*loaded.exports).render)(loaded.instance, std::ptr::null_mut(), w, h) };
                 send(FromChild::FrameDone { id });
             }
-            ToChild::Touch { kind, x, y } => {
-                let event = TouchEvent { kind, x, y };
+            ToChild::Touch { kind, finger, count, x, y } => {
+                let event = TouchEvent::new(kind, finger, count, x, y);
                 let consumed = unsafe { ((*loaded.exports).touch)(loaded.instance, event) != 0 };
+                send(FromChild::TouchRes { consumed });
+            }
+            ToChild::TouchFrame { points } => {
+                // One answer for the whole report: the plug-in sees every
+                // finger before it draws the frame that follows.
+                let mut consumed = false;
+                for point in points {
+                    let event = TouchEvent::new(point.kind, point.finger, point.count, point.x, point.y);
+                    consumed |= unsafe { ((*loaded.exports).touch)(loaded.instance, event) != 0 };
+                }
                 send(FromChild::TouchRes { consumed });
             }
             ToChild::Key { code } => {

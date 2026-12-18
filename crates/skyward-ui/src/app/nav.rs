@@ -301,7 +301,7 @@ impl App {
             // The plug-in's library is unmapped as its page is left.
             Screen::PlugInRuntime => {
                 crate::plugin_runtime::unload();
-                self.plugin_touch = None;
+                self.plugin_touches.clear();
             }
             Screen::PlugInDetail => {
                 self.state.plugin_detail = None;

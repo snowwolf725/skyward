@@ -283,13 +283,13 @@ pub struct ManifestWords {
 }
 
 /// Read a plug-in's `plugin.json` for the language the user chose. The
-/// exact locale is looked up first, then `en`; a manifest with neither
-/// falls back to its own top-level description.
+/// exact locale is looked up first, then `en`; words neither locale gives
+/// are left empty for the detail page to fill with its own notice.
 pub fn parse_manifest(bytes: &[u8], locale: &str) -> Result<ManifestWords, String> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|e| format!("the plug-in manifest is not JSON: {e}"))?;
     let fallback = ManifestWords {
-        summary: manifest.description.clone(),
-        description: manifest.description.clone(),
+        summary: String::new(),
+        description: String::new(),
         permissions: manifest.permissions.clone(),
     };
     let Some(picked) = manifest.localizations.get(locale).or_else(|| manifest.localizations.get("en")) else {
@@ -311,7 +311,6 @@ struct Manifest {
     id: String,
     name: String,
     version: String,
-    description: String,
     icon: String,
     payload: String,
     permissions: Vec<String>,
@@ -343,11 +342,11 @@ pub fn locale_for(tag: &str) -> &'static str {
 }
 
 /// A plug-in's name and short summary in `locale`. A translation without a
-/// summary falls back to the manifest's own description.
+/// summary falls back to its own description, then to an empty string.
 fn words(manifest: &Manifest, locale: &str) -> (String, String) {
     let picked = manifest.localizations.get(locale).or_else(|| manifest.localizations.get("en"));
     let name = picked.map(|w| w.name.as_str()).filter(|s| !s.is_empty()).unwrap_or(&manifest.name);
-    let fallback = picked.map(|w| w.description.as_str()).filter(|s| !s.is_empty()).unwrap_or(&manifest.description);
+    let fallback = picked.map(|w| w.description.as_str()).filter(|s| !s.is_empty()).unwrap_or("");
     let summary = picked.map(|w| w.summary.as_str()).filter(|s| !s.is_empty()).unwrap_or(fallback);
     (name.to_string(), summary.to_string())
 }
@@ -657,7 +656,6 @@ mod tests {
                 "id": "sysinfo",
                 "name": "Skyward SysInfo",
                 "version": "0.1.3",
-                "description": "Inspect live hardware, power, storage, boot, security, and device history data.",
                 "type": "ui-runtime",
                 "entry": "main",
                 "icon": "info",
@@ -669,7 +667,7 @@ mod tests {
                 }
             }"#,
         );
-        super::write_manifest(&root, "browser", r#"{"schema":1,"id":"browser","name":"Browser","description":"Web","icon":"globe"}"#);
+        super::write_manifest(&root, "browser", r#"{"schema":1,"id":"browser","name":"Browser","icon":"globe"}"#);
         super::write_manifest(&root, "broken", "{ not json");
         super::write_manifest(&root, "empty", r#"{"schema":1,"name":"No id"}"#);
         fs::write(root.join("plugin.json"), "{}").unwrap();
@@ -692,7 +690,7 @@ mod tests {
     #[test]
     fn a_manifest_finds_its_words_in_the_chosen_language_or_english() {
         let manifest = r#"{
-            "schema": 1, "id": "sample", "name": "Example", "description": "Top level",
+            "schema": 1, "id": "sample", "name": "Example",
             "permissions": ["display", "touch-input", "network"],
             "localizations": {
                 "en": { "summary": "English summary", "description": "English description" },
@@ -715,12 +713,14 @@ mod tests {
                 permissions: vec!["display".into(), "touch-input".into(), "network".into()],
             }
         );
+        // A top-level `description` is no longer part of the manifest; an
+        // old file may still carry it, but it is ignored, not shown.
         let bare = br#"{"schema":1,"id":"x","name":"X","description":"Only a description"}"#;
         assert_eq!(
             parse_manifest(bare, "ja_JP").unwrap(),
             super::ManifestWords {
-                summary: "Only a description".into(),
-                description: "Only a description".into(),
+                summary: String::new(),
+                description: String::new(),
                 permissions: Vec::new(),
             }
         );

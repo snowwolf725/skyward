@@ -2964,14 +2964,14 @@ impl Pages<'_> {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
                     answer(asked, self.fastboot)
                 }
-                Incoming::Input(Event::Touch(t, at)) => {
+                Incoming::Input(Event::TouchFrame(touches, at)) => {
                     // A finger lands on the page as it now stands: one that
                     // what came in before it changed is drawn first, so the
                     // finger finds the control under it.
-                    if self.app.display_on() && matches!(t, Touch::Down(..)) {
+                    if self.app.display_on() && touches.iter().any(|t| matches!(t, Touch::Down(..))) {
                         self.app.frame(&self.fonts, &self.info);
                     }
-                    self.app.touch(t, &self.fonts, at)
+                    self.app.touches(&touches, &self.fonts, at)
                 }
                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
                 Incoming::Input(Event::Key(k, false)) => self.app.key_up(k, now),

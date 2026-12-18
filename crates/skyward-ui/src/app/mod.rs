@@ -1377,9 +1377,10 @@ pub struct App {
     /// the decrypt page's grid, is wiped from it.
     pattern_wipe: Option<u64>,
     drag: Drag,
-    /// The finger a plug-in holds, from where it landed inside its page
-    /// until it lifts: a press on the `<` above it never becomes one.
-    plugin_touch: Option<u32>,
+    /// The fingers a plug-in holds, from where each landed inside its page
+    /// until it lifts. More than one can be held so a pinch reaches it whole:
+    /// a press on the `<` above the page never becomes one of them.
+    plugin_touches: BTreeSet<u32>,
     /// The field the finger `drag` follows came down on, as the page
     /// showed its text then.
     field: Option<widgets::TextBox>,
@@ -1521,7 +1522,7 @@ impl App {
             toast: None,
             pattern_wipe: None,
             drag: Drag::Idle,
-            plugin_touch: None,
+            plugin_touches: BTreeSet::new(),
             field: None,
             finger: None,
             key_holds: Vec::new(),

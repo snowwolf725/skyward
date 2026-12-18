@@ -13,8 +13,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 
 pub enum Event {
-    /// A touch and when the panel reported it, on [`monotonic_ms`]'s clock.
-    Touch(Touch, u64),
+    /// Every finger change from one report of the panel, and when it was
+    /// reported on [`monotonic_ms`]'s clock. Keeping them together lets a
+    /// gesture such as a pinch reach a plug-in as one frame.
+    TouchFrame(Vec<Touch>, u64),
     /// A button going down, or coming back up.
     Key(Key, bool),
 }
@@ -144,7 +146,10 @@ impl Panel {
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
                     let (x_range, y_range) = (self.x_range, self.y_range);
                     let place = |x: i32, y: i32| ((x - x_range.0) as f32 / span(x_range) * w, (y - y_range.0) as f32 / span(y_range) * h);
-                    out.extend(self.slots.report(place).into_iter().map(|touch| Event::Touch(touch, at)));
+                    let touches = self.slots.report(place);
+                    if !touches.is_empty() {
+                        out.push(Event::TouchFrame(touches, at));
+                    }
                 }
                 _ if self.dropped => {}
                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slots.select(v as usize),
@@ -280,7 +285,10 @@ impl Inputs {
                     eprintln!("input {}: removed", panel.path.display());
                     // The fingers it followed lift with it.
                     let at = monotonic_ms();
-                    out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at)));
+                    let touches = panel.slots.lift_all();
+                    if !touches.is_empty() {
+                        out.push(Event::TouchFrame(touches, at));
+                    }
                     self.seen.remove(&panel.path);
                     self.panel = None;
                 }

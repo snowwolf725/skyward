@@ -4,7 +4,28 @@
 use super::*;
 
 impl App {
-    pub fn touch(&mut self, mut ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
+    /// One finger, as the pages' tests and callers know it.
+    pub fn touch(&mut self, ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
+        self.touches(&[ev], f, now)
+    }
+
+    /// Everything the touch panel reported together. The plug-in gets all
+    /// of its fingers in one frame so a pinch is seen at one instant.
+    pub fn touches(&mut self, evs: &[Touch], f: &Fonts, now: u64) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let mut plugin_events = Vec::new();
+        for &ev in evs {
+            effects.extend(self.touch_one(ev, f, now, &mut plugin_events));
+        }
+        if !plugin_events.is_empty() {
+            self.stir(now);
+            crate::plugin_runtime::touch_frame(&plugin_events);
+            self.refresh();
+        }
+        effects
+    }
+
+    fn touch_one(&mut self, mut ev: Touch, f: &Fonts, now: u64, plugin_events: &mut Vec<skyward_plugin::abi::TouchEvent>) -> Vec<Effect> {
         // A finger on the dark panel lights nothing, as on the phone's own
         // system, where the power key lights it.
         if !self.display_on {
@@ -44,32 +65,36 @@ impl App {
             }
             return Vec::new();
         }
-        // A plug-in owns the touches inside its rectangle, and the lift of
-        // the finger that landed there. The title strip above it stays the
+        // A plug-in owns every finger that came down inside its rectangle,
+        // and each of their lifts. The title strip above it stays the
         // recovery's: a tap on its `<` goes back, though letting go there
-        // sends the plug-in nothing. A second finger inside the rectangle
-        // is neither the plug-in's nor the page's while the first is held.
+        // sends the plug-in nothing. More than one finger may be held, so a
+        // pinch reaches the plug-in as one frame.
         if self.screen() == Screen::PlugInRuntime {
             let m = self.theme().m;
             let (ox, oy) = (m.margin, crate::plugin_runtime::content_top(&self.theme()));
-            let event = match ev {
-                Touch::Down(finger, x, y) if y >= oy && self.plugin_touch.is_none() => {
-                    self.plugin_touch = Some(finger);
-                    Some(skyward_plugin::abi::TouchEvent { kind: 0, x: x - ox, y: y - oy })
+            let event = match (ev, u8::try_from(finger).ok()) {
+                (Touch::Down(f, x, y), Some(id)) if y >= oy => {
+                    self.plugin_touches.insert(f);
+                    Some(skyward_plugin::abi::TouchEvent::new(
+                        0, id, self.plugin_touches.len().min(255) as u8, x - ox, y - oy,
+                    ))
                 }
-                Touch::Down(_, _, y) if y >= oy => return Vec::new(),
-                Touch::Move(finger, x, y) if self.plugin_touch == Some(finger) => {
-                    Some(skyward_plugin::abi::TouchEvent { kind: 1, x: x - ox, y: y - oy })
+                (Touch::Down(_, _, y), None) if y >= oy => return Vec::new(),
+                (Touch::Move(f, x, y), Some(id)) if self.plugin_touches.contains(&f) => {
+                    Some(skyward_plugin::abi::TouchEvent::new(
+                        1, id, self.plugin_touches.len().min(255) as u8, x - ox, y - oy,
+                    ))
                 }
-                Touch::Up(finger) if self.plugin_touch == Some(finger) => {
-                    self.plugin_touch = None;
-                    Some(skyward_plugin::abi::TouchEvent { kind: 2, x: 0.0, y: 0.0 })
+                (Touch::Up(f), Some(id)) if self.plugin_touches.contains(&f) => {
+                    self.plugin_touches.remove(&f);
+                    Some(skyward_plugin::abi::TouchEvent::new(2, id, self.plugin_touches.len().min(255) as u8, 0.0, 0.0))
                 }
                 _ => None,
             };
             if let Some(event) = event {
                 self.stir(now);
-                crate::plugin_runtime::touch(event);
+                plugin_events.push(event);
                 self.refresh();
                 return Vec::new();
             }
@@ -747,6 +772,25 @@ mod tests {
         // The `<` above it stays the recovery's: tapping it goes back.
         tap_back(&mut app, &f, &i, 2000);
         assert_eq!(app.screen(), Screen::Home);
+    }
+
+    #[test]
+    fn a_plug_in_owns_every_finger_that_lands_on_its_page() {
+        let (f, _i) = (fonts(), info());
+        let mut app = App::new(Screen::Home, W, H, PPD);
+        app.open(Screen::PlugInRuntime);
+        let top = crate::plugin_runtime::content_top(&app.theme());
+        let (x1, x2, y) = (W as f32 / 3.0, W as f32 * 2.0 / 3.0, top + 60.0);
+
+        app.touches(&[Touch::Down(0, x1, y), Touch::Down(1, x2, y)], &f, 1000);
+        assert_eq!(app.plugin_touches, BTreeSet::from([0, 1]), "both fingers reach the plug-in");
+
+        app.touches(&[Touch::Move(0, x1 + 5.0, y), Touch::Up(1)], &f, 1010);
+        assert_eq!(app.plugin_touches, BTreeSet::from([0]), "one lift leaves the other held");
+
+        app.touch(Touch::Up(0), &f, 1020);
+        assert!(app.plugin_touches.is_empty());
+        assert_eq!(app.screen(), Screen::PlugInRuntime, "no finger goes back to the page");
     }
 
     #[test]

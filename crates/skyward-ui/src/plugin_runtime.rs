@@ -11,7 +11,7 @@ use crate::color::Rgba;
 use crate::font::Fonts;
 use crate::plugin_net;
 use skyward_plugin::abi::{self, DirHandle, FileHandle, TouchEvent};
-use skyward_plugin::ipc::{self, FromChild, ToChild, MAX_BITMAP_BYTES};
+use skyward_plugin::ipc::{self, FromChild, ToChild, TouchPoint, MAX_BITMAP_BYTES};
 use skyward_plugin::{Capabilities, CAP_STORAGE};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -606,15 +606,29 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
     }
 }
 
-/// Give a finger to the plug-in. Returns true when it used the event.
+/// Give one finger to the plug-in. Callers with a whole report should use
+/// [`touch_frame`] so every finger arrives at the same instant.
 pub fn touch(event: TouchEvent) -> bool {
+    touch_frame(std::slice::from_ref(&event))
+}
+
+/// Give every finger change from one report of the panel to the plug-in,
+/// waiting for one answer. Returns true when it used any of them.
+pub fn touch_frame(events: &[TouchEvent]) -> bool {
+    if events.is_empty() {
+        return true;
+    }
     if !is_active() {
         return false;
     }
+    let points: Vec<TouchPoint> = events
+        .iter()
+        .map(|e| TouchPoint { kind: e.kind, finger: e.finger, count: e.count, x: e.x, y: e.y })
+        .collect();
     let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
         let mut held = cell.borrow_mut();
         let Some(a) = held.as_mut() else { return Ok(false) };
-        if send(a, ToChild::Touch { kind: event.kind, x: event.x, y: event.y }).is_err() {
+        if send(a, ToChild::TouchFrame { points }).is_err() {
             a.dead = true;
             return Err(());
         }

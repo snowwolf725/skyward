@@ -15,6 +15,19 @@ const MAX_META_LEN: usize = 16 * 1024;
 /// Upper bound for one RGBA payload: 4096 x 4096, or 64 MiB.
 pub const MAX_BITMAP_BYTES: usize = 64 * 1024 * 1024;
 
+/// One finger change, in coordinates local to the plug-in's rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TouchPoint {
+    /// 0: finger down, 1: moved, 2: lifted.
+    pub kind: u8,
+    /// The touch panel's slot number for this finger.
+    pub finger: u8,
+    /// Fingers the plug-in owns at this event; on an `up` the count left.
+    pub count: u8,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// The recovery tells the child to render one frame or pass on an event,
 /// and answers the requests the child made while rendering.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -22,8 +35,12 @@ pub const MAX_BITMAP_BYTES: usize = 64 * 1024 * 1024;
 pub enum ToChild {
     /// Draw one frame at this size. `id` comes back in [`FromChild::FrameDone`].
     Frame { id: u32, w: u32, h: u32 },
-    /// A finger inside the plug-in's rectangle.
-    Touch { kind: u8, x: f32, y: f32 },
+    /// A finger inside the plug-in's rectangle. Kept for a single event;
+    /// a whole report from the touch panel uses [`ToChild::TouchFrame`].
+    Touch { kind: u8, finger: u8, count: u8, x: f32, y: f32 },
+    /// Every finger change from one report of the touch panel. The child
+    /// passes them on in order and answers once.
+    TouchFrame { points: Vec<TouchPoint> },
     /// A key code from [`crate::abi`].
     Key { code: u32 },
     /// The width of UTF-8 text at this size.
@@ -280,7 +297,13 @@ mod tests {
     fn messages_survive_one_line_round_trips() {
         let frames = [
             ToChild::Frame { id: 7, w: 300, h: 400 },
-            ToChild::Touch { kind: 1, x: 1.5, y: -2.0 },
+            ToChild::Touch { kind: 1, finger: 0, count: 1, x: 1.5, y: -2.0 },
+            ToChild::TouchFrame {
+                points: vec![
+                    TouchPoint { kind: 0, finger: 1, count: 2, x: 10.0, y: 20.0 },
+                    TouchPoint { kind: 1, finger: 0, count: 2, x: 30.0, y: 40.0 },
+                ],
+            },
             ToChild::Key { code: 1 },
             ToChild::TextWidth { req: 3, width: 12.0 },
             ToChild::HttpGet { req: 4, id: 0 },

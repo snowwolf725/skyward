@@ -60,13 +60,33 @@ pub const IMAGE_IO: i32 = -2;
 pub const IMAGE_TOO_LARGE: i32 = -3;
 
 /// A finger in the plug-in's own rectangle, not the phone's screen.
+///
+/// The two new bytes sit in the three bytes of padding the old three-field
+/// layout already had, so `kind`, `x` and `y` keep their offsets and the
+/// structure stays 12 bytes. Plug-ins built against the old layout keep
+/// working; they simply do not see `finger` or `count`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchEvent {
     /// 0: finger down, 1: moved, 2: lifted.
     pub kind: u8,
+    /// The touch panel's slot number for this finger. Slots are reused once
+    /// a finger lifts, so it is an identity for one gesture, not forever.
+    pub finger: u8,
+    /// How many fingers the plug-in owns at this event. On an `up` this is
+    /// the count after the finger lifted.
+    pub count: u8,
+    _pad: [u8; 1],
     pub x: f32,
     pub y: f32,
+}
+
+impl TouchEvent {
+    /// Build one event. The `_pad` byte is private so both sides use this
+    /// and the layout cannot drift apart by hand.
+    pub fn new(kind: u8, finger: u8, count: u8, x: f32, y: f32) -> Self {
+        Self { kind, finger, count, _pad: [0; 1], x, y }
+    }
 }
 
 /// One directory item filled by [`HostApi::dir_next`]. `name_len` is a byte
@@ -255,5 +275,17 @@ mod tests {
         assert_eq!(size_of::<HostApi>(), 144);
         assert_eq!(size_of::<DirEntry>(), 24);
         assert_eq!(size_of::<FileStat>(), 24);
+    }
+
+    /// Finger identity uses bytes the old layout left as padding, so old
+    /// plug-ins still read `kind`, `x` and `y` at the same offsets.
+    #[test]
+    fn touch_event_keeps_the_old_layout() {
+        assert_eq!(size_of::<TouchEvent>(), 12);
+        assert_eq!(offset_of!(TouchEvent, kind), 0);
+        assert_eq!(offset_of!(TouchEvent, finger), 1);
+        assert_eq!(offset_of!(TouchEvent, count), 2);
+        assert_eq!(offset_of!(TouchEvent, x), 4);
+        assert_eq!(offset_of!(TouchEvent, y), 8);
     }
 }

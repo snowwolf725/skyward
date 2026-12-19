@@ -1,9 +1,7 @@
-# Skyward 插件架構說明（Mermaid 版）
+# Skyward 插件架構說明
 
-> 本檔與 `PLUGIN_ARCHITECTURE.md` 內容對應，將原本的文字示意圖改為 Mermaid 圖表。
 > 適用範圍：`feat-plugin` 分支目前實作（一期 + HostApi 檔案、目錄、stat 與點陣圖介面）。
 > 核心設計：**外掛在獨立子行程中執行**，主行程不 `dlopen` 外掛；外掛的繪圖、輸入、網路、檔案與目錄存取都經由 `HostApi` + IPC 向主行程申請。
-> 目前仍維持 `ABI_VERSION = 1`；尚未導入 seccomp、Landlock、降 UID、掛載命名空間等核心層沙箱。
 
 ---
 
@@ -11,8 +9,7 @@
 
 1. **崩潰隔離**：外掛段錯誤、panic、死循環或直接退出，只會影響自己的子行程；主行程透過 IPC 通道中斷感知，終止子行程並回到外掛列表。
 2. **權限由主行程決定**：以已安裝外掛目錄內的 `plugin.json` 為權限來源，主行程決定是否允許網路請求，以及檔案介面的根目錄範圍。
-3. **ABI 相容**：`ABI_VERSION` 維持 1，`PluginExports` 不變；`HostApi` 只在尾端依次追加檔案、目錄/stat 與點陣圖回調。
-4. **佔用最小系統資源**：不新增獨立 helper ELF，直接以同一個 `skyward` 執行檔的隱藏子命令 `plugin-host` 啟動子行程。
+3. **佔用最小系統資源**：不新增獨立 helper ELF，直接以同一個 `skyward` 執行檔的隱藏子命令 `plugin-host` 啟動子行程。
 
 一句話概括：
 
@@ -845,9 +842,7 @@ flowchart TD
 
 ---
 
-## 10. UI 接線與建置驗證
-
-### 10.1 UI 接線
+## 10. UI 接線
 
 ```mermaid
 flowchart LR
@@ -875,52 +870,3 @@ flowchart LR
   - 主循環 `wait()` 的 fd 清單包含 `plugin_net::fd()`；
   - `plugin_net_told()` 收到網路喚醒時 `redraw()`；
   - `plugin_runtime_told()` 取出警告與錯誤提示，必要時退出執行頁。
-
-### 10.2 建置與檢查（依 README）
-
-```bash
-# 需要的環境
-export ANDROID_NDK_HOME="$HOME/android-ndk-r29"
-
-# Android release 主程式
-cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
-
-# 主機端打包器
-cargo build --release -p skyward-pack
-
-# 靜態 system-init
-RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo ndk -t arm64-v8a --platform 30 build --release \
-  -p skyward-system-init --target-dir target/system-init
-
-# 測試與 lint
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo ndk -t arm64-v8a --platform 30 clippy --workspace --all-targets -- -D warnings
-```
-
-`tests` 涵蓋：`skyward-plugin` 的權限解析、目錄複製、IPC 序列化；`skyward-ui` 的 `plugin_runtime` 路徑限制與 `plugin_net` 測試等。
-
----
-
-## 11. 已知限制與後續方向
-
-1. **非核心沙箱**：子行程未降 UID、未加 seccomp/Landlock；原生外掛可直接 syscall 繞過 `network`/`storage` 限制。
-2. **檔案介面有限**：已有 open/read/write/seek/close/remove 與 dir_open/dir_next/dir_close/stat；仍沒有 mkdir/rename；`file_read` 依外掛要求的 `cap` 配置記憶體，未設上限。
-3. **序列化開銷**：一般 IPC 為每行 JSON；繪圖命令、HTTP 回應與檔案讀寫緩衝仍以 JSON 數字陣列傳送。點陣圖已改用二進位幀，但仍是複製到通道，後續可改共享記憶體降低大量資料的成本。
-4. **同步回調位置限制**：`text_width` 僅在 `render()` 週期由父行程應答；`create()` 內不可呼叫同步回調；在 `touch`/`key` 內呼叫耗時檔案操作可能超過 50 ms 應答窗口。
-5. **ABI 版本策略**：版本號維持 1，新回調都追加在尾端；舊外掛在新宿主上仍可讀原本欄位，但新外掛若在舊宿主上呼叫追加回調會越界。任何使用新回調的外掛都必須與目前宿主一起重編／部署；正式發佈前應考慮升版做能力協商。
-6. **錯誤提示路徑**：`draw`/`touch`/`key` 觸發的錯誤會先 `unload()`，而 `unload()` 會清空 `ERROR`，因此執行期錯誤提示可能只看到佔位文字而非具體原因（見第 4.8 節註記）。
-7. **noexec 副本**：整目錄複製能支援同目錄輔助檔案，但只讀取安裝目錄的快照；副本中的修改不會回寫原插件目錄，並在結束時刪除。
-8. **多指手勢由外掛自行實現**：宿主已把同一 `SYN_REPORT` 的全部手指與 `finger/count` 送到外掛，但雙指縮放、旋轉等運算仍在外掛內完成。縮放時若每次重新呼叫 `bitmap_draw`，整張 RGBA 仍會重新走二進位 IPC；順暢度可取決於圖片大小，後續可考慮點陣圖快取句柄與來源/目的矩形繪製。
-
-後續方向（二期可選）：
-
-```mermaid
-flowchart LR
-    Now["一期現況<br/>同 UID + API 層門控 + JSON IPC"] --> P1["per-plugin UID 與目錄權限"]
-    Now --> P2["seccomp 禁止建立 socket"]
-    Now --> P3["Landlock 或 openat2 限制檔案"]
-    Now --> P4["共享記憶體傳輸點陣圖與大量檔案資料"]
-    Now --> P5["擴充目錄寫入介面<br/>mkdir rename 與 cap 上限"]
-```

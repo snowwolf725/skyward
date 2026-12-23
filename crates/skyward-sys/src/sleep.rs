@@ -109,6 +109,12 @@ impl Sleeper {
     /// Let the phone sleep, or keep it awake. Let, the thread suspends it as
     /// soon as the kernel will, and after the sleep waits to be let again.
     pub fn allow(&self, allowed: bool) {
+        // The QEMU test environment sets this: a suspended guest there
+        // has no power key or charger to wake it, and input interrupts
+        // do not reliably wake s2idle under emulation.
+        if allowed && std::env::var_os("SKYWARD_QEMU_NO_SUSPEND").is_some() {
+            return;
+        }
         let (lock, cvar) = &*self.leave;
         let mut l = lock.lock().expect("the sleeper's leave is not held by a thread that panicked");
         if l.allowed != allowed {

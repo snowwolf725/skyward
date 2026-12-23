@@ -87,6 +87,9 @@ thread_local! {
 
 fn set_error(why: impl Into<String>) {
     let why = why.into();
+    // The QEMU harness reads the serial log; on a phone this is the
+    // recovery's stderr, which the log export already collects.
+    eprintln!("plug-in error: {why}");
     ERROR.with(|e| {
         if e.borrow().is_none() {
             *e.borrow_mut() = Some(why);

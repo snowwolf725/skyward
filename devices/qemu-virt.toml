@@ -13,3 +13,10 @@ ab = true
 width = 1080
 height = 2400
 density = 420
+
+# The virtio-net card the harness gives the guest, on QEMU's user
+# networking: DHCP and DNS from the emulator, NAT through the host's
+# network. This is what lets the plug-in store be tested under QEMU.
+[ethernet]
+interface = "eth0"
+probe = "http://connect.rom.miui.com/generate_204"

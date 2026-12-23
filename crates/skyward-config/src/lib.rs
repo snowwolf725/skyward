@@ -82,6 +82,12 @@ pub struct DeviceConfig {
     /// The phone's WLAN, on phones whose driver the recovery brings up.
     #[serde(default)]
     pub wlan: Option<Wlan>,
+    /// A wired network interface, where the recovery runs on one instead
+    /// of WLAN: the QEMU test environment's virtio-net, or a USB ethernet
+    /// adapter. No driver or supplicant is brought up for it; the
+    /// interface is taken up and asked for an address over DHCP.
+    #[serde(default)]
+    pub ethernet: Option<Ethernet>,
     /// Where the phone maker answers which system is the newest, on phones
     /// whose server the recovery knows.
     #[serde(default)]
@@ -133,6 +139,19 @@ pub struct Wlan {
     pub service: String,
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
+    pub probe: String,
+}
+
+/// A wired network interface the recovery asks for an address on, with
+/// no supplicant joining anything first.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ethernet {
+    /// The network interface, such as the virtio-net `eth0` of the QEMU
+    /// test environment.
+    pub interface: String,
+    /// The page asked over plain HTTP to tell whether the network
+    /// reaches the internet, which answers 204 with nothing, as the
+    /// WLAN's probe does.
     pub probe: String,
 }
 
@@ -558,6 +577,12 @@ pub fn codename(text: &str) -> Result<String> {
 }
 
 impl DeviceConfig {
+    /// The page asked to tell whether the network reaches the internet,
+    /// of whichever network the recovery brings up.
+    pub fn probe(&self) -> Option<&str> {
+        self.wlan.as_ref().map(|w| w.probe.as_str()).or_else(|| self.ethernet.as_ref().map(|e| e.probe.as_str()))
+    }
+
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let p = path.as_ref();
         let text = std::fs::read_to_string(p)
@@ -671,6 +696,14 @@ impl DeviceConfig {
                 stock.recovery
             );
         }
+        if let Some(ethernet) = &cfg.ethernet {
+            ensure!(
+                !ethernet.interface.is_empty() && !ethernet.interface.contains(['/', ' ']),
+                "[ethernet] interface: {:?} is not an interface's name",
+                ethernet.interface
+            );
+            ensure!(ethernet.probe.starts_with("http://"), "[ethernet] probe: {} is not a plain HTTP address", ethernet.probe);
+        }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
             for file in &wlan.firmware {
@@ -715,7 +748,8 @@ mod tests {
         assert_eq!(cfg.device.os_version_prop, "ro.build.display.id");
         assert_eq!(cfg.modules.sources, default_module_sources());
         assert!(cfg.modules.load.is_empty());
-        assert_eq!((cfg.firmware, cfg.wlan, cfg.update), (None, None, None), "a phone may have none of them");
+        assert_eq!(cfg.probe(), None);
+        assert_eq!((cfg.firmware, cfg.wlan, cfg.ethernet, cfg.update), (None, None, None, None), "a phone may have none of them");
         assert_eq!(cfg.logd, None, "a recovery's own logd usually has all it needs");
     }
 
@@ -1056,6 +1090,17 @@ mod tests {
             let text = format!("[device]\ncodename = \"x\"\n[wipe]\nlogs = [\"{bad}\"]\n");
             assert!(DeviceConfig::parse(&text).is_err(), "{bad} is refused");
         }
+    }
+
+    #[test]
+    fn qemu_virt_asks_its_wired_card_for_an_address() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/qemu-virt.toml")).unwrap();
+        assert_eq!(cfg.wlan, None, "the test environment has no WLAN");
+        let ethernet = cfg.ethernet.as_ref().expect("its virtio-net card is described");
+        assert_eq!(ethernet.interface, "eth0");
+        assert_eq!(cfg.probe(), Some(ethernet.probe.as_str()));
+        let bad = "[device]\ncodename = \"x\"\n[ethernet]\ninterface = \"eth/0\"\nprobe = \"http://a/generate_204\"\n";
+        assert!(DeviceConfig::parse(bad).is_err(), "an interface is named plainly");
     }
 
     #[test]

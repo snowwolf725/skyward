@@ -1,12 +1,13 @@
-//! The phone's WLAN inside the recovery, on a thread of its own: the driver
-//! brought up, the phone's own wpa_supplicant joining networks, and an
-//! address asked for over DHCP and kept. The screen is told how things
+//! The network inside the recovery, on a thread of its own: the phone's
+//! WLAN, its driver brought up and the phone's own wpa_supplicant joining
+//! networks, or a wired interface taken up as it stands. Either way an
+//! address is asked for over DHCP and kept. The screen is told how things
 //! stand each time that changes, and what a network was joined with once
 //! it is joined. The first network found to reach the internet is asked
 //! the time, which the system clock is set to.
 
 use anyhow::{bail, ensure, Context, Result};
-use skyward_config::{Firmware, Wlan as Config};
+use skyward_config::{Ethernet, Firmware, Wlan as Config};
 use skyward_net::dhcp::{self, Kept, Lease};
 use skyward_net::http::Servers;
 use skyward_net::iface;
@@ -129,17 +130,40 @@ pub struct Worker {
     worker: worker::Worker<Report>,
 }
 
+/// The network the thread brings up: the phone's WLAN, joined through
+/// its supplicant, or a wired interface that needs no joining.
+pub enum Net {
+    Wlan(Config),
+    Ethernet(Ethernet),
+}
+
+impl Net {
+    fn interface(&self) -> &str {
+        match self {
+            Net::Wlan(cfg) => &cfg.interface,
+            Net::Ethernet(cfg) => &cfg.interface,
+        }
+    }
+
+    fn probe(&self) -> &str {
+        match self {
+            Net::Wlan(cfg) => &cfg.probe,
+            Net::Ethernet(cfg) => &cfg.probe,
+        }
+    }
+}
+
 impl Worker {
-    /// Start the thread, with the WLAN off. `modules` are the folders the
-    /// driver's modules are found in, `libraries` the bundle of the vendor
-    /// interface's libraries, and `servers` where the DNS servers the
-    /// network gives are kept for whoever looks names up.
-    pub fn start(cfg: Config, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers) -> Result<Worker> {
+    /// Start the thread, with the network off. `modules` are the folders
+    /// the WLAN driver's modules are found in, `libraries` the bundle of
+    /// the vendor interface's libraries, and `servers` where the DNS
+    /// servers the network gives are kept for whoever looks names up.
+    pub fn start(net: Net, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers) -> Result<Worker> {
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
             let mut s = Station {
-                cfg,
+                net,
                 modules,
                 libraries,
                 servers,
@@ -187,11 +211,10 @@ impl Drop for Worker {
     }
 }
 
-/// The supplicant running, and the address the network gave.
+/// The supplicant running, where the network is WLAN, and the address
+/// the network gave.
 struct Running {
-    child: Child,
-    control: Control,
-    monitor: Control,
+    supplicant: Option<Supplicant>,
     mac: [u8; 6],
     found: Vec<Bss>,
     lease: Option<Held>,
@@ -238,8 +261,15 @@ impl Held {
     }
 }
 
+/// The phone's own wpa_supplicant, and the two ways of talking to it.
+struct Supplicant {
+    child: Child,
+    control: Control,
+    monitor: Control,
+}
+
 struct Station {
-    cfg: Config,
+    net: Net,
     modules: Vec<PathBuf>,
     libraries: Option<PathBuf>,
     servers: Servers,
@@ -264,8 +294,8 @@ impl Station {
         let mut told = self.state.clone();
         loop {
             let mut fds = vec![libc::pollfd { fd: asked.fd(), events: libc::POLLIN, revents: 0 }];
-            if let Some(r) = &self.running {
-                fds.push(libc::pollfd { fd: r.monitor.fd(), events: libc::POLLIN, revents: 0 });
+            if let Some(s) = self.running.as_ref().and_then(|r| r.supplicant.as_ref()) {
+                fds.push(libc::pollfd { fd: s.monitor.fd(), events: libc::POLLIN, revents: 0 });
             }
             let timeout = self.next().map_or(-1, |at| at.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32);
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
@@ -303,7 +333,8 @@ impl Station {
             Command::On => self.on(),
             Command::Off => self.off(),
             Command::Scan => {
-                if let Some(r) = &self.running {
+                // A wired interface has nothing to scan for.
+                if let Some(r) = self.running.as_ref().and_then(|r| r.supplicant.as_ref()) {
                     // A scan under way answers FAIL-BUSY, and its results
                     // come all the same.
                     match r.control.ask(&supplicant::scan_command(&self.named)) {
@@ -317,6 +348,9 @@ impl Station {
             }
             Command::Named(named) => self.named = named,
             Command::Join { ssid, name, security, password, hidden } => {
+                if matches!(self.net, Net::Ethernet(_)) {
+                    return;
+                }
                 self.unaddress();
                 // One the last scan did not see may hide its name, as one
                 // added by hand may; one that hid it before still does,
@@ -336,12 +370,23 @@ impl Station {
             }
             Command::Leave => {
                 self.unaddress();
-                if let Some(r) = &self.running
-                    && let Err(e) = r.control.order("REMOVE_NETWORK all")
+                self.trying = None;
+                if matches!(self.net, Net::Ethernet(_)) {
+                    // A wired interface is left by asking it for an
+                    // address again: there is no other network to join.
+                    if self.running.is_some() {
+                        self.state.joined = Some(wired_joined(self.net.interface()));
+                        self.ask_address();
+                    } else {
+                        self.state.joined = None;
+                    }
+                    return;
+                }
+                if let Some(s) = self.running.as_ref().and_then(|r| r.supplicant.as_ref())
+                    && let Err(e) = s.control.order("REMOVE_NETWORK all")
                 {
                     self.lost(e);
                 }
-                self.trying = None;
                 self.state.joined = None;
             }
         }
@@ -357,7 +402,14 @@ impl Station {
             Ok(r) => {
                 self.running = Some(r);
                 self.state.power = Power::On;
-                self.command(Command::Scan);
+                if matches!(self.net, Net::Ethernet(_)) {
+                    // Nothing to join: the wire is the network, and it
+                    // is asked for an address straight away.
+                    self.state.joined = Some(wired_joined(self.net.interface()));
+                    self.ask_address();
+                } else {
+                    self.command(Command::Scan);
+                }
             }
             Err(e) => {
                 let _ = skyward_sys::kmsg(&format!("the WLAN did not come up: {e:#}"));
@@ -367,9 +419,28 @@ impl Station {
     }
 
     fn start(&self) -> Result<Running> {
-        bring_up(&self.cfg, &self.modules)?;
-        let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
-        let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
+        let cfg = match &self.net {
+            Net::Ethernet(cfg) => {
+                bring_up_ethernet(&cfg.interface)?;
+                let mac = iface::hardware_address(&cfg.interface)?;
+                return Ok(Running {
+                    supplicant: None,
+                    mac,
+                    found: Vec::new(),
+                    lease: None,
+                    asking: None,
+                    asked: 0,
+                    probed: 0,
+                    retry_at: None,
+                    polled_at: Instant::now(),
+                    counted: None,
+                });
+            }
+            Net::Wlan(cfg) => cfg,
+        };
+        bring_up(cfg, &self.modules)?;
+        let mut child = start_supplicant(cfg, self.libraries.as_deref())?;
+        let socket = Path::new(HOME).join("sockets").join(&cfg.interface);
         let connected = (|| -> Result<(Control, Control)> {
             let control = Control::open(&socket)?;
             ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
@@ -384,11 +455,9 @@ impl Station {
                 return Err(e);
             }
         };
-        let mac = iface::hardware_address(&self.cfg.interface)?;
+        let mac = iface::hardware_address(&cfg.interface)?;
         Ok(Running {
-            child,
-            control,
-            monitor,
+            supplicant: Some(Supplicant { child, control, monitor }),
             mac,
             found: Vec::new(),
             lease: None,
@@ -403,10 +472,12 @@ impl Station {
 
     fn off(&mut self) {
         self.unaddress();
-        if let Some(mut r) = self.running.take() {
-            end(&mut r.child, Some(&r.control));
+        if let Some(mut r) = self.running.take()
+            && let Some(s) = &mut r.supplicant
+        {
+            end(&mut s.child, Some(&s.control));
         }
-        if let Err(e) = iface::set_up(&self.cfg.interface, false) {
+        if let Err(e) = iface::set_up(self.net.interface(), false) {
             let _ = skyward_sys::kmsg(&format!("{e:#}"));
         }
         self.trying = None;
@@ -421,19 +492,23 @@ impl Station {
     }
 
     fn join(&self, with: &Saved) -> Result<()> {
-        let r = self.running.as_ref().context("the WLAN is off")?;
-        r.control.order("REMOVE_NETWORK all")?;
-        let id: u32 = r.control.ask("ADD_NETWORK")?.trim().parse().context("wpa_supplicant numbered the network with no number")?;
+        let s = self
+            .running
+            .as_ref()
+            .and_then(|r| r.supplicant.as_ref())
+            .context("the WLAN is off")?;
+        s.control.order("REMOVE_NETWORK all")?;
+        let id: u32 = s.control.ask("ADD_NETWORK")?.trim().parse().context("wpa_supplicant numbered the network with no number")?;
         for c in supplicant::network_commands(id, &with.ssid, with.security, &with.password.0, with.hidden)? {
-            r.control.order(&c)?;
+            s.control.order(&c)?;
         }
-        r.control.order(&format!("SELECT_NETWORK {id}"))
+        s.control.order(&format!("SELECT_NETWORK {id}"))
     }
 
     /// Read what the supplicant has told.
     fn listen(&mut self) {
-        let Some(r) = &self.running else { return };
-        let messages = match r.monitor.messages() {
+        let Some(s) = self.running.as_ref().and_then(|r| r.supplicant.as_ref()) else { return };
+        let messages = match s.monitor.messages() {
             Ok(m) => m,
             Err(e) => return self.lost(e),
         };
@@ -457,7 +532,8 @@ impl Station {
         let mut found = Vec::new();
         let mut first = 0;
         loop {
-            let page = supplicant::bss_list(&r.control.ask(&supplicant::bss_command(first))?)?;
+            let control = &r.supplicant.as_ref().expect("scan results come from a supplicant running").control;
+            let page = supplicant::bss_list(&control.ask(&supplicant::bss_command(first))?)?;
             let Some(last) = page.last() else { break };
             first = last.id + 1;
             found.extend(page);
@@ -483,8 +559,8 @@ impl Station {
             Next::Unaddress => self.unaddress(),
             Next::Forget => {
                 self.trying = None;
-                if let Some(r) = &self.running
-                    && let Err(e) = r.control.order("REMOVE_NETWORK all")
+                if let Some(s) = self.running.as_ref().and_then(|r| r.supplicant.as_ref())
+                    && let Err(e) = s.control.order("REMOVE_NETWORK all")
                 {
                     self.lost(e);
                 }
@@ -494,7 +570,7 @@ impl Station {
 
     /// Ask the network for an address, on a thread of its own.
     fn ask_address(&mut self) {
-        let interface = self.cfg.interface.clone();
+        let interface = self.net.interface().to_string();
         let back = self.back.clone();
         let Some(r) = &mut self.running else { return };
         r.retry_at = None;
@@ -546,7 +622,7 @@ impl Station {
         };
         let same = r.lease.as_ref().is_some_and(|h| (h.lease.address, h.lease.mask, h.lease.router) == (lease.address, lease.mask, lease.router));
         if !same
-            && let Err(e) = iface::configure(&self.cfg.interface, lease.address, lease.mask, lease.router)
+            && let Err(e) = iface::configure(self.net.interface(), lease.address, lease.mask, lease.router)
         {
             let _ = skyward_sys::kmsg(&format!("{e:#}"));
             r.retry_at = Some(Instant::now() + RETRY);
@@ -557,7 +633,7 @@ impl Station {
         }
         let _ = skyward_sys::kmsg(&format!(
             "{} has {} ({}) through {:?} for {} s, kept again after {} s",
-            self.cfg.interface, lease.address, lease.mask, lease.router, lease.seconds, lease.renew
+            self.net.interface(), lease.address, lease.mask, lease.router, lease.seconds, lease.renew
         ));
         *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
         let mut link = Link::new(&lease, r.mac);
@@ -581,7 +657,7 @@ impl Station {
     /// Look how far the network joined reaches, on a thread of its own, the
     /// page's name looked up in the network's own DNS servers, `dns`.
     fn probe(&mut self, dns: Vec<Ipv4Addr>) {
-        let (page, back) = (self.cfg.probe.clone(), self.back.clone());
+        let (page, back) = (self.net.probe().to_string(), self.back.clone());
         let Some(r) = &mut self.running else { return };
         r.probed += 1;
         let n = r.probed;
@@ -596,7 +672,7 @@ impl Station {
             return;
         }
         let Some(Joined { stage: Stage::Connected(link), .. }) = &mut self.state.joined else { return };
-        let _ = skyward_sys::kmsg(&format!("the network on {} {reach}", self.cfg.interface));
+        let _ = skyward_sys::kmsg(&format!("the network on {} {reach}", self.net.interface()));
         let online = reach == Reach::Online;
         link.reach = Some(reach);
         if online {
@@ -657,7 +733,7 @@ impl Station {
             stop.store(true, Ordering::Relaxed);
         }
         if r.lease.take().is_some()
-            && let Err(e) = iface::unconfigure(&self.cfg.interface)
+            && let Err(e) = iface::unconfigure(self.net.interface())
         {
             let _ = skyward_sys::kmsg(&format!("{e:#}"));
         }
@@ -703,7 +779,7 @@ impl Station {
     /// Read what has gone over the interface, and tell how fast it went
     /// since the last reading.
     fn count(&mut self, now: Instant) {
-        let stats = Path::new("/sys/class/net").join(&self.cfg.interface).join("statistics");
+        let stats = Path::new("/sys/class/net").join(self.net.interface()).join("statistics");
         let read = |name: &str| -> Result<u64> {
             let path = stats.join(name);
             let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
@@ -727,9 +803,11 @@ impl Station {
         let Some(r) = &mut self.running else { return };
         r.polled_at = Instant::now();
         let Some(Joined { stage: Stage::Connected(link), .. }) = &mut self.state.joined else { return };
+        let Some(r) = &self.running else { return };
+        let Some(s) = &r.supplicant else { return };
         // A plain STATUS has Android's supplicant tell every listener again
         // that the network is connected; this one leaves that out.
-        let (signal, status) = match (r.control.ask("SIGNAL_POLL"), r.control.ask("STATUS-NO_EVENTS")) {
+        let (signal, status) = match (s.control.ask("SIGNAL_POLL"), s.control.ask("STATUS-NO_EVENTS")) {
             (Ok(signal), Ok(status)) => (signal, status),
             (Err(e), _) | (_, Err(e)) => return self.lost(e),
         };
@@ -742,6 +820,36 @@ impl Station {
         }
         link.speed = fields.get("LINKSPEED").and_then(|v| v.parse().ok());
         link.generation = supplicant::fields(&status).get("wifi_generation").and_then(|v| v.parse().ok());
+    }
+}
+
+/// The wired interface as the network joined, asking for its address:
+/// what the pages show where a WLAN shows the network it joined.
+fn wired_joined(interface: &str) -> Joined {
+    Joined {
+        ssid: interface.as_bytes().to_vec(),
+        name: format!("Ethernet ({interface})"),
+        security: Security::Open,
+        stage: Stage::Addressing,
+    }
+}
+
+/// Bring a wired interface up. No driver is loaded and no supplicant
+/// joins anything: the interface is there as the kernel made it, as the
+/// QEMU test environment's virtio-net card is.
+fn bring_up_ethernet(interface: &str) -> Result<()> {
+    let net = Path::new("/sys/class/net").join(interface);
+    let until = Instant::now() + INTERFACE_WAIT;
+    while !net.exists() {
+        ensure!(Instant::now() < until, "no {interface} in {} seconds", INTERFACE_WAIT.as_secs());
+        thread::sleep(INTERFACE_POLL);
+    }
+    loop {
+        match iface::set_up(interface, true) {
+            Ok(()) => return Ok(()),
+            Err(e) if !still_coming_up(&e) || Instant::now() >= until => return Err(e),
+            Err(_) => thread::sleep(INTERFACE_POLL),
+        }
     }
 }
 

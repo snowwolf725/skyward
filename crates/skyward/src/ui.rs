@@ -1818,17 +1818,31 @@ impl<'a> Pages<'a> {
         // comes on where its switch was left on at the start before, and
         // the pages start with nothing asked of them: work the system asked
         // for goes on with the WLAN off, and fastboot shows no pages until
-        // it is left.
-        if let Some(w) = &cfg.wlan {
+        // it is left. A wired interface needs none of that: it comes on
+        // by itself, as a wire plugged in does.
+        let net = match (&cfg.wlan, &cfg.ethernet) {
+            (Some(w), _) => Some(wlan::Net::Wlan(w.clone())),
+            (None, Some(e)) => Some(wlan::Net::Ethernet(e.clone())),
+            (None, None) => None,
+        };
+        if let Some(net) = net {
+            let wired = matches!(net, wlan::Net::Ethernet(_));
             self.app.state.wlan = Some(Wlan::default());
             let modules = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
             let libraries = secure::libraries().unwrap_or_else(|e| {
                 let _ = skyward_sys::kmsg(&format!("the vendor interface's libraries are not open: {e:#}"));
                 None
             });
-            self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
+            self.wlan = Some(wlan::Worker::start(net, modules, libraries, self.servers.clone())?);
             if !self.fastboot && !self.request.work.lasts() {
-                self.resume_wlan()?;
+                if wired {
+                    if let Some(w) = &mut self.app.state.wlan {
+                        w.power = WlanPower::Starting;
+                    }
+                    wlan_worker(&self.wlan)?.send(wlan::Command::On);
+                } else {
+                    self.resume_wlan()?;
+                }
             }
         }
         self.scanned_at = Instant::now();
@@ -3220,7 +3234,7 @@ impl Pages<'_> {
             Effect::StopDownload => self.downloader.as_ref().context("there is no download to stop")?.stop(),
             Effect::CheckSkyward => {
                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
-                let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+                let probe = cfg.probe().context("no network is brought up")?.to_string();
                 let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone() };
                 self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
             }
@@ -3232,7 +3246,7 @@ impl Pages<'_> {
                 ensure!(self.installer.is_none(), "an installer is running already");
                 skyward_sys::kmsg(&format!("updating Skyward to {}", build.name))?;
                 let path = Path::new(skyward_sys::RUN).join(&build.name);
-                let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+                let probe = cfg.probe().context("no network is brought up")?.to_string();
                 let task = updates::Task::UpdateSkyward { build, probe, codename: cfg.device.codename.clone(), path };
                 self.skyward_updater = Some(updates::Worker::start(task, self.servers.clone())?);
             }
@@ -3646,7 +3660,7 @@ impl Pages<'_> {
     fn check_update(&mut self) -> Result<()> {
         ensure!(self.checker.is_none(), "the update server is being asked already");
         let server = self.cfg.update.as_ref().context("the phone's update server is not known")?.server.clone();
-        let probe = self.cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+        let probe = self.cfg.probe().context("no network is brought up")?.to_string();
         match installed(self.cfg, &self.info) {
             Ok(installed) => {
                 self.checker = Some(updates::Worker::start(updates::Task::Check { server, probe, installed }, self.servers.clone())?)
@@ -3660,7 +3674,7 @@ impl Pages<'_> {
     fn download(&mut self, release: Release, now: u64) -> Result<()> {
         ensure!(self.downloader.is_none(), "the full package is being downloaded already");
         let server = self.cfg.update.as_ref().context("the phone's update server is not known")?.server.clone();
-        let probe = self.cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+        let probe = self.cfg.probe().context("no network is brought up")?.to_string();
         let path = downloaded(&release);
         match installed(self.cfg, &self.info) {
             Ok(installed) => {

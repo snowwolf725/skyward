@@ -78,6 +78,13 @@ struct Panel {
     x_range: (i32, i32),
     y_range: (i32, i32),
     slots: Slots,
+    /// A single-touch absolute pointer (the QEMU virtio-tablet the test
+    /// environment drives with a mouse or QMP abs events) rather than a
+    /// multitouch panel: ABS_X/ABS_Y with BTN_TOUCH or BTN_LEFT, read as
+    /// one finger in slot 0.
+    single: bool,
+    at: (i32, i32),
+    down: bool,
     /// The kernel dropped events that were not read in time; what arrives
     /// up to the next report is incomplete.
     dropped: bool,
@@ -87,14 +94,23 @@ impl Panel {
     fn new(path: PathBuf, dev: RawDevice) -> Result<Self> {
         let mut x_range = None;
         let mut y_range = None;
+        let mut single_x = None;
+        let mut single_y = None;
         let mut slots = 1;
         for (axis, info) in dev.get_absinfo().context("read touch axis ranges")? {
             match axis {
                 AbsoluteAxisCode::ABS_MT_POSITION_X => x_range = Some((info.minimum(), info.maximum())),
                 AbsoluteAxisCode::ABS_MT_POSITION_Y => y_range = Some((info.minimum(), info.maximum())),
                 AbsoluteAxisCode::ABS_MT_SLOT => slots = info.maximum() as usize + 1,
+                AbsoluteAxisCode::ABS_X => single_x = Some((info.minimum(), info.maximum())),
+                AbsoluteAxisCode::ABS_Y => single_y = Some((info.minimum(), info.maximum())),
                 _ => {}
             }
+        }
+        let single = x_range.is_none() || y_range.is_none();
+        if single {
+            x_range = single_x;
+            y_range = single_y;
         }
         let x_range = x_range.ok_or_else(|| anyhow!("touch panel reports no X range"))?;
         let y_range = y_range.ok_or_else(|| anyhow!("touch panel reports no Y range"))?;
@@ -107,7 +123,7 @@ impl Panel {
             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        let mut panel = Panel { dev, path, x_range, y_range, slots: Slots::new(slots), dropped: false };
+        let mut panel = Panel { dev, path, x_range, y_range, slots: Slots::new(slots), single, at: (0, 0), down: false, dropped: false };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
@@ -118,6 +134,9 @@ impl Panel {
 
     /// Read the current slot and every slot's finger back from the panel.
     fn resync(&mut self) -> io::Result<()> {
+        if self.single {
+            return Ok(());
+        }
         let count = self.slots.count();
         let current = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value as usize;
         let contacts = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, count)?;
@@ -156,6 +175,29 @@ impl Panel {
                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => self.slots.contact(v),
                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => self.slots.x(v),
                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => self.slots.y(v),
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_X, v) if self.single => {
+                    self.at.0 = v;
+                    if self.down {
+                        self.slots.x(v);
+                    }
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_Y, v) if self.single => {
+                    self.at.1 = v;
+                    if self.down {
+                        self.slots.y(v);
+                    }
+                }
+                EventSummary::Key(_, code, value) if self.single && matches!(code, KeyCode::BTN_TOUCH | KeyCode::BTN_LEFT) => {
+                    self.down = value != 0;
+                    self.slots.select(0);
+                    if self.down {
+                        self.slots.contact(1);
+                        self.slots.x(self.at.0);
+                        self.slots.y(self.at.1);
+                    } else {
+                        self.slots.contact(-1);
+                    }
+                }
                 _ => {}
             }
         }
@@ -171,7 +213,7 @@ pub struct Inputs {
     /// The watch and every device taken in: a touch or a key press keeps
     /// the phone awake until it is read.
     wakeful: Wakeful,
-    panel: Option<Panel>,
+    panels: Vec<Panel>,
     buttons: Vec<(PathBuf, RawDevice)>,
     seen: HashSet<PathBuf>,
     /// What the touchscreen is told each time its panel is taken in.
@@ -198,7 +240,7 @@ impl Inputs {
         let mut inputs = Inputs {
             watch,
             wakeful,
-            panel: None,
+            panels: Vec::new(),
             buttons: Vec::new(),
             seen: HashSet::new(),
             touch_writes,
@@ -206,7 +248,7 @@ impl Inputs {
             h: h as f32,
         };
         inputs.scan()?;
-        if inputs.panel.is_none() {
+        if inputs.panels.is_empty() {
             eprintln!("no touch panel yet; waiting for one to appear under /dev/input");
         }
         Ok(inputs)
@@ -226,10 +268,18 @@ impl Inputs {
                 .supported_absolute_axes()
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
-            eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
-            if direct && mt && self.panel.is_none() {
+            // A single-touch absolute pointer: the QEMU virtio-tablet,
+            // driven by a mouse in the graphical window or by QMP abs
+            // events headless. Taken in alongside any multitouch panel.
+            let tablet = dev.supported_absolute_axes().is_some_and(|a| {
+                a.contains(AbsoluteAxisCode::ABS_X) && a.contains(AbsoluteAxisCode::ABS_Y)
+            }) && dev
+                .supported_keys()
+                .is_some_and(|k| k.contains(KeyCode::BTN_TOUCH) || k.contains(KeyCode::BTN_LEFT));
+            eprintln!("input {}: {:?} direct={direct} multitouch={mt} tablet={tablet} keys={keys}", path.display(), dev.name().unwrap_or("?"));
+            if (direct && mt) || tablet {
                 self.wakeful.add(dev.as_raw_fd())?;
-                self.panel = Some(Panel::new(path, dev)?);
+                self.panels.push(Panel::new(path, dev)?);
                 self.configure_touch()?;
             } else if keys {
                 set_nonblocking(dev.as_raw_fd()).context("make buttons non-blocking")?;
@@ -269,7 +319,7 @@ impl Inputs {
 
     /// Whether a touch panel has come up.
     pub fn has_panel(&self) -> bool {
-        self.panel.is_some()
+        !self.panels.is_empty()
     }
 
     /// Readable while a device has something queued, or /dev/input changed.
@@ -283,7 +333,8 @@ impl Inputs {
             self.scan()?;
         }
         let mut out = Vec::new();
-        if let Some(panel) = &mut self.panel {
+        let mut removed_panels = Vec::new();
+        for (i, panel) in self.panels.iter_mut().enumerate() {
             match panel.read(self.w, self.h, &mut out) {
                 Ok(()) => {}
                 Err(e) if gone(&e) => {
@@ -295,10 +346,13 @@ impl Inputs {
                         out.push(Event::TouchFrame(touches, at));
                     }
                     self.seen.remove(&panel.path);
-                    self.panel = None;
+                    removed_panels.push(i);
                 }
                 Err(e) => return Err(e).context("read touch events"),
             }
+        }
+        for i in removed_panels.into_iter().rev() {
+            self.panels.remove(i);
         }
         let mut removed = Vec::new();
         for (i, (path, b)) in self.buttons.iter_mut().enumerate() {

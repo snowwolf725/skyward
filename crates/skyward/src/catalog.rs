@@ -90,9 +90,16 @@ fn fetch_shot(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Where the store's catalogue is asked of. The QEMU test environment
+/// may point it at a catalogue the host serves instead, where the guest
+/// has no way out to the real one; a phone never sets this.
+fn catalog_url() -> String {
+    std::env::var("SKYWARD_QEMU_CATALOG_URL").unwrap_or_else(|_| skyward_plugin::CATALOG_URL.to_string())
+}
+
 /// Download and parse the store's catalogue.
 fn fetch(agent: &ureq::Agent, locale: &str) -> Result<Vec<Entry>> {
-    let url = skyward_plugin::CATALOG_URL;
+    let url = &catalog_url();
     let mut response = agent
         .get(url)
         .header("Accept", "application/json")

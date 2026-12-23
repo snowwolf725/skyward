@@ -597,10 +597,20 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
             set_error("cannot ask the plug-in to draw");
             return Err(());
         }
+        // Under QEMU/TCG the child answers far slower than one
+        // non-blocking pump, and the page is not redrawn on its own
+        // while it waits, so keep pumping until this frame is done.
+        let wait_until = if std::env::var_os("SKYWARD_QEMU_NO_SUSPEND").is_some() {
+            Instant::now() + frame_timeout()
+        } else {
+            Instant::now()
+        };
+        loop {
         pump(a);
         if a.dead {
             return Err(());
         }
+        let mut done = false;
         let mut pending = std::mem::take(&mut a.pending);
         for msg in pending.drain(..) {
             match msg {
@@ -618,11 +628,19 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
                 FromChild::BitmapDraw { x, y, w, h, src_w, src_h, pixels, .. } => {
                     draw_bitmap(canvas, ox, oy, Bitmap { x, y, w, h, src_w, src_h, pixels });
                 }
-                FromChild::FrameDone { .. } => a.last_reply = Instant::now(),
+                FromChild::FrameDone { .. } => {
+                    a.last_reply = Instant::now();
+                    done = true;
+                }
                 other => a.pending.push_back(other),
             }
         }
         a.pending = pending;
+        if done || Instant::now() >= wait_until {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+        }
         Ok(true)
     });
     match outcome {

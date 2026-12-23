@@ -32,6 +32,25 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(50);
 /// A plug-in that has not answered for this long is stopped.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The QEMU test environment sets SKYWARD_QEMU_NO_SUSPEND; under TCG
+/// emulation a plug-in's first render (scanning storage over IPC) can
+/// take far longer than the phone timeouts, so they stretch there.
+fn frame_timeout() -> Duration {
+    if std::env::var_os("SKYWARD_QEMU_NO_SUSPEND").is_some() {
+        Duration::from_secs(60)
+    } else {
+        FRAME_TIMEOUT
+    }
+}
+
+fn reply_timeout() -> Duration {
+    if std::env::var_os("SKYWARD_QEMU_NO_SUSPEND").is_some() {
+        Duration::from_secs(10)
+    } else {
+        REPLY_TIMEOUT
+    }
+}
+
 struct Active {
     child: Child,
     /// The recovery writes to the child's stdin.
@@ -566,7 +585,7 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
     let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
         let mut held = cell.borrow_mut();
         let Some(a) = held.as_mut() else { return Ok(false) };
-        if a.last_reply.elapsed() > FRAME_TIMEOUT {
+        if a.last_reply.elapsed() > frame_timeout() {
             a.dead = true;
             set_error("the plug-in stopped answering");
             return Err(());
@@ -641,7 +660,7 @@ pub fn touch_frame(events: &[TouchEvent]) -> bool {
             a.dead = true;
             return Err(());
         }
-        match wait_for(a, |m| matches!(m, FromChild::TouchRes { .. }), REPLY_TIMEOUT) {
+        match wait_for(a, |m| matches!(m, FromChild::TouchRes { .. }), reply_timeout()) {
             Some(FromChild::TouchRes { consumed }) => Ok(consumed),
             _ if a.dead => Err(()),
             _ => Ok(false),

@@ -588,7 +588,12 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
     let outcome = ACTIVE.with(|cell| -> Result<bool, ()> {
         let mut held = cell.borrow_mut();
         let Some(a) = held.as_mut() else { return Ok(false) };
-        if a.last_reply.elapsed() > frame_timeout() {
+        // Under QEMU the wall-clock gaps between harness taps stretch
+        // past the frame timeout while the plug-in sits idle waiting
+        // for the next Frame, which is not it stopping answering.
+        if std::env::var_os("SKYWARD_QEMU_NO_SUSPEND").is_none()
+            && a.last_reply.elapsed() > frame_timeout()
+        {
             a.dead = true;
             set_error("the plug-in stopped answering");
             return Err(());

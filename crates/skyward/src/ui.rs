@@ -314,8 +314,12 @@ fn read_details(cfg: &DeviceConfig, info: &mut skyward_info::DeviceInfo, told: &
 }
 
 /// How far a computer has the USB port, as the port's controller tells.
+/// The QEMU test environment has no USB gadget controller and no init
+/// naming one; there the port is simply never attached.
 fn usb_link() -> Result<UsbLink> {
-    let controller = skyward_sys::prop("sys.usb.controller").context("init names no USB controller")?;
+    let Some(controller) = skyward_sys::prop("sys.usb.controller") else {
+        return Ok(UsbLink::Unplugged);
+    };
     let path = Path::new("/sys/class/udc").join(controller).join("state");
     let state = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     Ok(match state.trim() {

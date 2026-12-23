@@ -322,9 +322,17 @@ pub mod kms {
     }
 
     /// Built-in panel interfaces. Writeback and external outputs are never
-    /// the recovery's screen.
+    /// the recovery's screen. Virtual is the QEMU test environment's
+    /// virtio-gpu connector, accepted on the qemu branch so the recovery
+    /// can be driven under emulation; no phone panel reports it.
     fn is_panel(interface: connector::Interface) -> bool {
-        matches!(interface, connector::Interface::DSI | connector::Interface::EmbeddedDisplayPort | connector::Interface::LVDS)
+        matches!(
+            interface,
+            connector::Interface::DSI
+                | connector::Interface::EmbeddedDisplayPort
+                | connector::Interface::LVDS
+                | connector::Interface::Virtual
+        )
     }
 
     /// Commit without blocking and wait for the flip event, so a commit the

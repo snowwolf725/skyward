@@ -1,0 +1,15 @@
+# QEMU aarch64 virt machine, for testing the recovery under emulation.
+# Not a phone: no modules, services, WLAN, haptics, or stock package.
+# The display size matches the virtio-gpu xres/yres the test harness sets;
+# the UI lays out from the mode the connector actually reports, with the
+# density below as its scale.
+[device]
+codename = "qemu-virt"
+brand = "QEMU"
+model = "virt (aarch64)"
+ab = true
+
+[display]
+width = 1080
+height = 2400
+density = 420

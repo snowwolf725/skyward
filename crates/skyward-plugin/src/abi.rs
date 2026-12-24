@@ -59,6 +59,12 @@ pub const IMAGE_BAD: i32 = -1;
 pub const IMAGE_IO: i32 = -2;
 pub const IMAGE_TOO_LARGE: i32 = -3;
 
+/// Results of [`HostApi::locale`].
+pub const LOCALE_ERROR: i32 = -1;
+/// The caller's buffer was too small. Call again with `cap == 0` to learn
+/// the needed byte count.
+pub const LOCALE_TOO_LONG: i32 = -6;
+
 /// A finger in the plug-in's own rectangle, not the phone's screen.
 ///
 /// The two new bytes sit in the three bytes of padding the old three-field
@@ -235,6 +241,13 @@ pub struct HostApi {
         rgba: *const u8,
         len: usize,
     ) -> i32,
+    /// Write the language the user chose as UTF-8 bytes into `buf`, in the
+    /// form plug-in `localizations` use (`zh_CN`, `zh_TW`, `en`, ...). The
+    /// bytes are not NUL-terminated. Returns the number of bytes written;
+    /// with `cap == 0` returns the needed length without writing; returns
+    /// [`LOCALE_TOO_LONG`] when `cap` is too small, or [`LOCALE_ERROR`] on
+    /// failure.
+    pub locale: unsafe extern "C" fn(data: *mut c_void, buf: *mut u8, cap: usize) -> i32,
 }
 
 /// What a plug-in gives the host. Each function is optional to use but the
@@ -272,7 +285,8 @@ mod tests {
         assert_eq!(offset_of!(HostApi, file_open), 56);
         assert_eq!(offset_of!(HostApi, dir_open), 104);
         assert_eq!(offset_of!(HostApi, bitmap_draw), 136);
-        assert_eq!(size_of::<HostApi>(), 144);
+        assert_eq!(offset_of!(HostApi, locale), 144);
+        assert_eq!(size_of::<HostApi>(), 152);
         assert_eq!(size_of::<DirEntry>(), 24);
         assert_eq!(size_of::<FileStat>(), 24);
     }

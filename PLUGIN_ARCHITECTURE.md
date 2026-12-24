@@ -1,6 +1,6 @@
 # Skyward Plugin Architecture
 
-> Scope: the current implementation on the `feat-plugin` branch (phase one, plus the HostApi file, directory, stat, and bitmap interfaces).
+> Scope: the current implementation on the `feat-plugin` branch (phase one, plus the HostApi file, directory, stat, bitmap, and locale interfaces).
 
 > Core design: **plugins run in a separate child process**; the main process never `dlopen`s a plugin. A plugin's drawing, input, network, file, and directory access all go through `HostApi` + IPC requests to the main process.
 
@@ -535,8 +535,18 @@ Both sides must verify `version == ABI_VERSION`; currently `ABI_VERSION = 1`.
 | `dir_close` | close a directory handle | sends `DirCloseReq`, waits synchronously |
 | `stat` | fill `FileStat` | sends `StatReq`, waits synchronously |
 | `bitmap_draw` | draw an RGBA8 bitmap decoded by the plugin itself | writes a binary frame, asynchronous |
+| `locale` | read the user's chosen locale as UTF-8 (`zh_CN`, `zh_TW`, `en`, ...); `cap == 0` returns the needed length | sends `LocaleReq`, waits synchronously for `ToChild::Locale` |
 
 All child-side C callbacks are wrapped in `catch_unwind` so a Rust panic cannot cross the FFI boundary.
+
+#### Locale constants and lifetime
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `LOCALE_ERROR` | `-1` | the request failed, or `buf` was null with `cap > 0` |
+| `LOCALE_TOO_LONG` | `-6` | `cap` was too small; call again with `cap == 0` to learn the needed byte count |
+
+The parent takes a snapshot of `skyward_plugin::locale_for(state.lang.tag())` when `plugin_runtime::load()` starts the child and answers `LocaleReq` from that snapshot (no permission required). The locale is a `plugin.json` `localizations` key such as `zh_CN`, `zh_TW`, `en`, `de_DE`, or `pt_BR`, matching the language used for the plugin's name and summary in the recovery UI. Because choosing a language happens on the Settings → Language page, which always leaves `Screen::PlugInRuntime` and unloads the child first, a running plugin never outlives the locale it was started with.
 
 > Note: the earlier `now` callback has been removed from `HostApi`; plugins should get the time themselves via `std::time` (`Instant` is recommended for animation).
 
@@ -603,19 +613,20 @@ struct TouchEvent {
 
 ### 5.3 Layout and compatibility
 
-- On a 64-bit target (the test values from the two example plugins):
+- On a 64-bit target (the test values from the three example plugins):
 
   - `offset_of!(HostApi, fill_rect) == 8`
   - `offset_of!(HostApi, file_open) == 56`
   - `offset_of!(HostApi, dir_open) == 104`
   - `offset_of!(HostApi, bitmap_draw) == 136`
-  - `size_of::<HostApi>() == 144`
+  - `offset_of!(HostApi, locale) == 144`
+  - `size_of::<HostApi>() == 152`
   - `size_of::<TouchEvent>() == 12`, `offset_of!(TouchEvent, finger) == 1`, `count == 2`, `x == 4`, `y == 8`
   - `ABI_VERSION == 1`
 
 - The file callbacks are appended at the end of `HostApi`, but `now` was removed from the middle, so **the offsets of every field after it (`http_get`, `http_poll`, `file_*`) all moved forward by 8 bytes**.
 
-- So although the version number is still 1 and new callbacks are still appended at the end, old plugins can read their original fields on a new host, but **a new plugin calling appended callbacks on an old host reads out of bounds**. Plugins using the new callbacks must be rebuilt/deployed together with the current host; the two example plugins under `skyward_plugin_example` have been synced to the new `abi.rs`.
+- So although the version number is still 1 and new callbacks are still appended at the end, old plugins can read their original fields on a new host, but **a new plugin calling appended callbacks on an old host reads out of bounds**. Plugins using the new callbacks must be rebuilt/deployed together with the current host; the three example plugins under `skyward_plugin_example` have been synced to the new `abi.rs`.
 
 ---
 
@@ -671,6 +682,7 @@ flowchart LR
 | `dir_next` | `req, status, kind, name_len, name, size, modified` | reply to `dir_next_req`; `status` is 1/0/negative error |
 | `dir_close` | `req, code` | reply to `dir_close_req` |
 | `stat` | `req, status, kind, size, modified` | reply to `stat_req` |
+| `locale` | `req, text` | reply to `locale_req`; `text` is the `localizations` key chosen at load time |
 | `shutdown` | — | ask the plugin to exit and unload the shared library |
 
 ### 6.3 Child → parent: `FromChild`
@@ -696,6 +708,7 @@ flowchart LR
 | `dir_next_req` | `req, handle, name_cap` | request for the next entry, with the name buffer size |
 | `dir_close_req` | `req, handle` | request to close a directory handle |
 | `stat_req` | `req, path` | request for file metadata |
+| `locale_req` | `req, cap` | request for the locale chosen when the plugin started |
 | `bitmap_draw` | `req, x, y, w, h, src_w, src_h` + binary RGBA | draw a bitmap decoded by the plugin itself |
 | `touch_res` | `consumed` | whether touch was consumed; for `touch_frame`, whether any finger in the frame consumed it |
 | `key_res` | `consumed` | whether the key was consumed |
@@ -703,7 +716,7 @@ flowchart LR
 
 ### 6.4 Timing constraints for synchronous callbacks
 
-`text_width`, `http_get`, `http_poll`, all `file_*`, and `dir_*` / `stat` **block waiting for a reply** on the child side (`ask()`), so where they are called matters:
+`text_width`, `http_get`, `http_poll`, all `file_*`, `dir_*` / `stat`, and `locale` **block waiting for a reply** on the child side (`ask()`), so where they are called matters:
 
 ```mermaid
 sequenceDiagram
@@ -721,7 +734,7 @@ sequenceDiagram
     Note over Bridge,Runtime: http_get and file requests are handled immediately in pump<br/>text_width_req is only answered during draw's pending replay
 ```
 
-- `http_get_req`, `http_poll_req`, and file/directory requests are handled immediately in the parent's `pump()`:
+- `http_get_req`, `http_poll_req`, `locale_req`, and file/directory requests are handled immediately in the parent's `pump()`:
 
   - calling them inside `render()` completes normally;
   - calling them inside a `touch()` / `key()` callback also works, because the parent's `wait_for()` loop also calls `pump()`, as long as it finishes within the 50 ms reply window; slower file operations may cause this input to be treated as not consumed.

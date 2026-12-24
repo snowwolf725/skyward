@@ -71,6 +71,9 @@ pub enum ToChild {
     DirClose { req: u32, code: i32 },
     /// The answer to [`FromChild::StatReq`]. `status` is 0 or a negative error.
     Stat { req: u32, status: i32, kind: u8, size: u64, modified: i64 },
+    /// The answer to [`FromChild::LocaleReq`]. `text` is the locale key the
+    /// plug-in's `localizations` use, e.g. `zh_CN` or `en`.
+    Locale { req: u32, text: String },
     /// Leave the plug-in and unload its library.
     Shutdown,
 }
@@ -101,6 +104,8 @@ pub enum FromChild {
     DirNextReq { req: u32, handle: i64, name_cap: usize },
     DirCloseReq { req: u32, handle: i64 },
     StatReq { req: u32, path: Vec<u8> },
+    /// Ask for the locale the user chose, as a `localizations` key.
+    LocaleReq { req: u32, cap: usize },
     /// A decoded RGBA8 bitmap. This variant travels in a binary frame; the
     /// `pixels` field is skipped by ordinary JSON serialization.
     BitmapDraw {
@@ -318,6 +323,7 @@ mod tests {
             ToChild::DirNext { req: 13, status: 1, kind: 1, name_len: 5, name: b"a.jpg".to_vec(), size: 9, modified: 42 },
             ToChild::DirClose { req: 14, code: 0 },
             ToChild::Stat { req: 15, status: 0, kind: 2, size: 7, modified: 8 },
+            ToChild::Locale { req: 16, text: "zh_TW".into() },
             ToChild::Shutdown,
         ];
         for frame in frames {
@@ -351,6 +357,7 @@ mod tests {
             FromChild::DirNextReq { req: 8, handle: 4, name_cap: 256 },
             FromChild::DirCloseReq { req: 9, handle: 4 },
             FromChild::StatReq { req: 10, path: b"pic.jpg".to_vec() },
+            FromChild::LocaleReq { req: 11, cap: 16 },
         ];
         for request in requests {
             let mut line = Vec::new();

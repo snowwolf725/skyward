@@ -8,7 +8,7 @@
 use anyhow::{Context, Result};
 use skyward_plugin::abi::{
     self, DirEntry, EntryFn, FileStat, HostApi, PluginExports, TouchEvent, ABI_VERSION, ENTRY_SYMBOL, IMAGE_BAD, IMAGE_IO,
-    IMAGE_OK,
+    IMAGE_OK, LOCALE_ERROR, LOCALE_TOO_LONG,
 };
 use skyward_plugin::ipc::{self, BinaryMeta, FromChild, ToChild, MAX_BITMAP_BYTES};
 use std::cell::{Cell, RefCell};
@@ -450,6 +450,32 @@ unsafe extern "C" fn bitmap_draw(
     .unwrap_or(IMAGE_BAD)
 }
 
+/// # Safety
+/// `buf` must point at `cap` writable bytes when `cap` is not zero.
+unsafe extern "C" fn locale(_data: *mut c_void, buf: *mut u8, cap: usize) -> i32 {
+    std::panic::catch_unwind(|| {
+        let id = req();
+        let answer = ask(
+            FromChild::LocaleReq { req: id, cap },
+            |msg| matches!(msg, ToChild::Locale { req, .. } if *req == id),
+        );
+        let Some(ToChild::Locale { text, .. }) = answer else { return LOCALE_ERROR };
+        let bytes = text.as_bytes();
+        if cap == 0 {
+            return i32::try_from(bytes.len()).unwrap_or(LOCALE_ERROR);
+        }
+        if buf.is_null() {
+            return LOCALE_ERROR;
+        }
+        if bytes.len() > cap {
+            return LOCALE_TOO_LONG;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len()) };
+        bytes.len() as i32
+    })
+    .unwrap_or(LOCALE_ERROR)
+}
+
 static HOST: HostApi = HostApi {
     version: ABI_VERSION,
     fill_rect,
@@ -469,6 +495,7 @@ static HOST: HostApi = HostApi {
     dir_close,
     stat,
     bitmap_draw,
+    locale,
 };
 
 fn dlerror_text() -> String {
@@ -625,7 +652,8 @@ pub fn run(plugin: &str) -> Result<()> {
             | ToChild::DirOpen { .. }
             | ToChild::DirNext { .. }
             | ToChild::DirClose { .. }
-            | ToChild::Stat { .. } => {
+            | ToChild::Stat { .. }
+            | ToChild::Locale { .. } => {
                 // An answer whose request already ended. Nothing to do.
             }
             ToChild::Shutdown => break,

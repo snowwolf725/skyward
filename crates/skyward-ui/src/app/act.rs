@@ -75,7 +75,8 @@ impl App {
                     return effects;
                 }
                 let path = shown.get(index).and_then(|p| p.runtime_path());
-                match path.map(|at| crate::plugin_runtime::load(&at)) {
+                let locale = skyward_plugin::locale_for(l.tag());
+                match path.map(|at| crate::plugin_runtime::load(&at, locale)) {
                     Some(Ok(())) => {
                         self.open(Screen::PlugInRuntime);
                         return self.arrive_at(Screen::PlugInRuntime);

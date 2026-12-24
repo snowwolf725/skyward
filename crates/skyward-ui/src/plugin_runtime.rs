@@ -41,6 +41,9 @@ struct Active {
     caps: Capabilities,
     /// Where file requests start: `/` with `storage`, else the plug-in folder.
     file_root: PathBuf,
+    /// The locale the user chose when this plug-in started, as a
+    /// `localizations` key for the child to read through `HostApi::locale`.
+    locale: String,
     /// Files opened for the plug-in, keyed by the opaque handles we gave it.
     files: HashMap<FileHandle, File>,
     next_handle: FileHandle,
@@ -396,6 +399,10 @@ fn pump(a: &mut Active) {
                 | FromChild::DirNextReq { .. }
                 | FromChild::DirCloseReq { .. }
                 | FromChild::StatReq { .. } => answer_dir(a, msg),
+                FromChild::LocaleReq { req, .. } => {
+                    let _ = send(a, ToChild::Locale { req, text: a.locale.clone() });
+                    a.last_reply = Instant::now();
+                }
                 FromChild::Warning { text } => {
                     WARNINGS.with(|w| w.borrow_mut().push_back(text));
                     a.last_reply = Instant::now();
@@ -445,7 +452,8 @@ fn wait_for(a: &mut Active, matching: impl Fn(&FromChild) -> bool, timeout: Dura
 }
 
 /// Start one plug-in in its own process and wait for its library to load.
-pub fn load(path: &Path) -> Result<(), String> {
+/// `locale` is the `localizations` key for the language the user chose.
+pub fn load(path: &Path, locale: &str) -> Result<(), String> {
     unload();
     let dir = path.parent().ok_or_else(|| "a plug-in has no folder".to_string())?;
     let caps = skyward_plugin::capabilities_from_dir(dir)?;
@@ -490,6 +498,7 @@ pub fn load(path: &Path) -> Result<(), String> {
             output,
             caps,
             file_root: root,
+            locale: locale.to_string(),
             files: HashMap::new(),
             next_handle: 1,
             dirs: HashMap::new(),

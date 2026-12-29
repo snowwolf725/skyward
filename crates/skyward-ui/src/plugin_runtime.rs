@@ -68,6 +68,7 @@ thread_local! {
 
 fn set_error(why: impl Into<String>) {
     let why = why.into();
+    let _ = skyward_sys::kmsg(&format!("plug-in runtime: {why}"));
     ERROR.with(|e| {
         if e.borrow().is_none() {
             *e.borrow_mut() = Some(why);
@@ -386,6 +387,17 @@ fn pump(a: &mut Active) {
                 FromChild::HttpPollReq { req, id, cap } => {
                     let mut buf = vec![0u8; cap];
                     let code = plugin_net::poll(id, &mut buf);
+                    // Only the bytes actually used travel over the channel.
+                    // Sending the whole cap as JSON would make the child
+                    // parse tens of kilobytes of zeroes on every poll.
+                    if code >= 0 {
+                        buf.truncate(code as usize);
+                    } else if code == -2 {
+                        let used = buf.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                        buf.truncate(used);
+                    } else {
+                        buf.clear();
+                    }
                     let _ = send(a, ToChild::HttpPoll { req, code, buf });
                     a.last_reply = Instant::now();
                 }
@@ -455,6 +467,7 @@ fn wait_for(a: &mut Active, matching: impl Fn(&FromChild) -> bool, timeout: Dura
 /// `locale` is the `localizations` key for the language the user chose.
 pub fn load(path: &Path, locale: &str) -> Result<(), String> {
     unload();
+    ERROR.with(|e| *e.borrow_mut() = None);
     let dir = path.parent().ok_or_else(|| "a plug-in has no folder".to_string())?;
     let caps = skyward_plugin::capabilities_from_dir(dir)?;
     let exe = std::env::current_exe().map_err(|e| format!("find the recovery binary: {e}"))?;
@@ -534,7 +547,6 @@ pub fn unload() {
         }
         let _ = a.child.wait();
     }
-    ERROR.with(|e| *e.borrow_mut() = None);
     WARNINGS.with(|w| w.borrow_mut().clear());
 }
 

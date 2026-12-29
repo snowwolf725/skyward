@@ -58,8 +58,15 @@ fn next_message() -> io::Result<Option<ToChild>> {
 /// arrive first are kept for the main loop rather than lost.
 fn ask(out: FromChild, matching: impl Fn(&ToChild) -> bool) -> Option<ToChild> {
     send(out);
+    // Look for the answer among messages parked by an earlier request. If
+    // none matches, read the channel directly: asking `next_message` again
+    // would hand back the same parked frames forever and never get to the
+    // answer waiting in the socket.
+    if let Some(at) = WAITING.with(|w| w.borrow().iter().position(&matching)) {
+        return WAITING.with(|w| w.borrow_mut().remove(at));
+    }
     loop {
-        let msg = next_message().ok()??;
+        let msg = IO.with(|cell| ipc::read(&mut cell.borrow_mut().input)).ok()??;
         if matching(&msg) {
             return Some(msg);
         }

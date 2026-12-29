@@ -1852,6 +1852,13 @@ impl<'a> Pages<'a> {
         }
         self.tick(now)?;
         self.take_readings(now)?;
+        // A plug-in draws in reply to each Frame, and its FrameDone is what
+        // keeps the reply timeout from firing. A plain redraw only repaints
+        // the status bar while the cached page stays; refresh the page so
+        // the plug-in is asked for a frame on every turn.
+        if self.app.screen() == skyward_ui::app::Screen::PlugInRuntime {
+            self.app.refresh();
+        }
         // In fastboot the page follows fastbootd and the cable each second.
         if self.fastboot && self.port_at.elapsed().as_secs() >= 1 {
             let (running, link) = fastboot_status()?;

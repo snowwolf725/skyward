@@ -189,6 +189,8 @@ pub fn write_bitmap<W: Write>(out: &mut W, meta: &BinaryMeta, pixels: &[u8]) -> 
 #[derive(Default)]
 pub struct Decoder {
     pending: Vec<u8>,
+    /// How far `pending` has already been searched for a newline.
+    scanned: usize,
 }
 
 impl Decoder {
@@ -198,9 +200,12 @@ impl Decoder {
         let Some(&first) = self.pending.first() else { return Ok(None) };
         match first {
             b'{' => {
-                let Some(end) = self.pending.iter().position(|b| *b == b'\n') else {
+                let Some(at) = self.pending[self.scanned..].iter().position(|b| *b == b'\n') else {
+                    self.scanned = self.pending.len();
                     return Ok(None);
                 };
+                let end = self.scanned + at;
+                self.scanned = 0;
                 let line: Vec<u8> = self.pending.drain(..=end).collect();
                 let msg = serde_json::from_slice::<M>(&line[..line.len() - 1]).map_err(io::Error::other)?;
                 Ok(Some(msg))
@@ -227,6 +232,7 @@ impl Decoder {
                 if self.pending.len() < whole {
                     return Ok(None);
                 }
+                self.scanned = 0;
                 let frame: Vec<u8> = self.pending.drain(..whole).collect();
                 let msg = M::from_binary(&frame[13..13 + header_len], frame[13 + header_len..].to_vec())
                     .map_err(io::Error::other)?;

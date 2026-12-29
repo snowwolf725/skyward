@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions, ReadDir};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
@@ -57,6 +57,12 @@ struct Active {
     pending: VecDeque<FromChild>,
     last_reply: Instant,
     frame: u32,
+    /// A frame was sent and its `FrameDone` has not come back yet.
+    frame_in_flight: bool,
+    /// The plug-in's current frame, retained while the UI loop repaints the
+    /// rest of the page before the child has produced its next full frame.
+    surface: Option<Canvas>,
+    surface_size: (u32, u32),
     dead: bool,
 }
 
@@ -520,6 +526,9 @@ pub fn load(path: &Path, locale: &str) -> Result<(), String> {
             pending: VecDeque::new(),
             last_reply: Instant::now(),
             frame: 1,
+            frame_in_flight: false,
+            surface: None,
+            surface_size: (0, 0),
             dead: false,
         })
     });
@@ -554,6 +563,16 @@ pub fn is_active() -> bool {
     ACTIVE.with(|a| a.borrow().as_ref().is_some_and(|x| !x.dead))
 }
 
+/// The child socket the UI loop can wait on while a frame is in progress.
+pub fn poll_fd() -> Option<RawFd> {
+    ACTIVE.with(|a| a.borrow().as_ref().map(|x| x.output.get_ref().as_raw_fd()))
+}
+
+/// Whether the child is still drawing the frame last asked for.
+pub fn frame_pending() -> bool {
+    ACTIVE.with(|a| a.borrow().as_ref().is_some_and(|x| x.frame_in_flight))
+}
+
 /// Why the last load failed, or why the child had to be stopped.
 pub fn error() -> Option<String> {
     ERROR.with(|e| e.borrow().clone())
@@ -583,12 +602,25 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
             set_error("the plug-in stopped answering");
             return Err(());
         }
-        let id = a.frame;
-        a.frame = a.frame.wrapping_add(1);
-        if send(a, ToChild::Frame { id, w, h }).is_err() {
-            a.dead = true;
-            set_error("cannot ask the plug-in to draw");
-            return Err(());
+        if a.surface_size != (w, h) {
+            a.surface = Some(Canvas::new(w, h));
+            a.surface_size = (w, h);
+            a.frame_in_flight = false;
+        }
+        let mut surface = a.surface.take().expect("a sized plug-in canvas");
+        if !a.frame_in_flight {
+            // The child repaints its whole surface for every Frame. Clear the
+            // retained copy so a page with transparency does not leave pixels
+            // from the previous generation underneath the new one.
+            surface.clear(Rgba { r: 0, g: 0, b: 0, a: 0 });
+            let id = a.frame;
+            a.frame = a.frame.wrapping_add(1);
+            if send(a, ToChild::Frame { id, w, h }).is_err() {
+                a.dead = true;
+                set_error("cannot ask the plug-in to draw");
+                return Err(());
+            }
+            a.frame_in_flight = true;
         }
         pump(a);
         if a.dead {
@@ -597,25 +629,39 @@ pub fn draw(canvas: &mut Canvas, fonts: &Fonts, ox: f32, oy: f32, w: u32, h: u32
         let mut pending = std::mem::take(&mut a.pending);
         for msg in pending.drain(..) {
             match msg {
-                FromChild::FillRect { x, y, w, h, color } => canvas.fill_rect(x + ox, y + oy, w, h, rgba(color)),
+                FromChild::FillRect { x, y, w, h, color } => {
+                    surface.fill_rect(x, y, w, h, rgba(color))
+                }
                 FromChild::FillRoundRect { x, y, w, h, r, color } => {
-                    canvas.fill_round_rect(x + ox, y + oy, w, h, r, rgba(color))
+                    surface.fill_round_rect(x, y, w, h, r, rgba(color))
                 }
                 FromChild::Text { x, baseline, px, color, text } => {
-                    canvas.text(&fonts.body, &text, x + ox, baseline + oy, px, rgba(color), None);
+                    surface.text(&fonts.body, &text, x, baseline, px, rgba(color), None);
                 }
                 FromChild::TextWidthReq { req, px, text } => {
-                    let width = canvas.text_width(&fonts.body, &text, px);
-                    let _ = send(a, ToChild::TextWidth { req, width });
+                    let width = surface.text_width(&fonts.body, &text, px);
+                    if send(a, ToChild::TextWidth { req, width }).is_ok() {
+                        // A width request is a synchronous child wait. Answering
+                        // it is progress even though FrameDone has not arrived.
+                        a.last_reply = Instant::now();
+                    }
                 }
                 FromChild::BitmapDraw { x, y, w, h, src_w, src_h, pixels, .. } => {
-                    draw_bitmap(canvas, ox, oy, Bitmap { x, y, w, h, src_w, src_h, pixels });
+                    draw_bitmap(&mut surface, 0.0, 0.0, Bitmap { x, y, w, h, src_w, src_h, pixels });
                 }
-                FromChild::FrameDone { .. } => a.last_reply = Instant::now(),
+                FromChild::FrameDone { .. } => {
+                    a.last_reply = Instant::now();
+                    a.frame_in_flight = false;
+                }
                 other => a.pending.push_back(other),
             }
         }
         a.pending = pending;
+        // The page may be drawing only a damaged band. Blend into exactly
+        // the pixels this target currently holds instead of requiring a
+        // whole destination canvas.
+        canvas.blend_layer_at(&surface, ox as i32, oy as i32);
+        a.surface = Some(surface);
         Ok(true)
     });
     match outcome {

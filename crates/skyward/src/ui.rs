@@ -168,18 +168,19 @@ fn normal_max(max: u32) -> Result<u32> {
         .map(|e| e.map(|e| e.path().join(name)))
         .collect::<std::io::Result<Vec<_>>>()?
         .into_iter()
-        .find(|p| p.is_dir())
-        .ok_or_else(|| anyhow!("panel {name} is not in the device tree"))?;
+        .find(|p| p.is_dir());
+    // Panels whose driver leaves no node behind, as OnePlus's does, keep
+    // their whole range as the normal maximum.
+    let Some(node) = node else { return Ok(max) };
     let cell = |prop: &str| -> Result<u32> {
         let path = node.join(prop);
         let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
         let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
         Ok(u32::from_be_bytes(cell))
     };
-    let (normal, full) = NORMAL_MAX
-        .iter()
-        .find(|(normal, _)| node.join(normal).exists())
-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
+    let Some((normal, full)) = NORMAL_MAX.iter().find(|(normal, _)| node.join(normal).exists()) else {
+        return Ok(max);
+    };
     let (normal, full) = (cell(normal)?, cell(full)?);
     ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
@@ -187,6 +188,9 @@ fn normal_max(max: u32) -> Result<u32> {
 
 /// Leave recovery for the chosen target.
 fn power(target: Target) -> Result<()> {
+    // Init unmounts what the recovery mounted before it acts; a /data that
+    // is still mounted would leave its shutdown waiting forever.
+    let _ = skyward_crypto::data::close();
     skyward_sys::power(match target {
         Target::System => Power::System,
         Target::Recovery => Power::Recovery,
@@ -1457,7 +1461,8 @@ impl<'a> Pages<'a> {
             surface.settle()?;
         }
         eprintln!("display {}", surface.describe());
-        let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
+        skyward_sys::kmsg(&format!("display {}", surface.describe()))?;
+        let inputs = Inputs::open(w, h, &cfg.touch)?;
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = match cfg.haptics.as_ref().map(Haptics::open).transpose() {
@@ -1557,7 +1562,7 @@ impl<'a> Pages<'a> {
         let fastboot = first == Screen::Fastboot;
         let port_at = Instant::now();
         let mut transfer: Option<Transfer> = None;
-        if app.state.file_transfer {
+        if cfg.device.mtp && app.state.file_transfer {
             match Transfer::start(cfg, &info, app.state.zone()) {
                 Ok(t) => transfer = Some(t),
                 Err(e) => {
@@ -2118,6 +2123,9 @@ impl<'a> Pages<'a> {
         if let Some(p) = &self.plugin_installer {
             fds.push(p.fd());
         }
+        if let Some(fd) = plugin_runtime::poll_fd() {
+            fds.push(fd);
+        }
         if let Some(fd) = plugin_net::fd() {
             fds.push(fd);
         }
@@ -2137,6 +2145,10 @@ impl<'a> Pages<'a> {
             fds.push(s.fd());
         }
         fds.push(self.readings.fd());
+        // Child messages also wake `poll` through their own fd. This cap only
+        // bounds a plug-in that is computing without IPC so the frame timeout
+        // is still noticed promptly.
+        let timeout = if plugin_runtime::frame_pending() { timeout.min(50) } else { timeout };
         wait(&fds, timeout)
     }
 
@@ -3721,7 +3733,10 @@ impl Pages<'_> {
                     self.app.report(&skyward_ui::fmt::transfer_left_on(self.app.state.lang, &format!("{e:#}")), now);
                 }
             }
-            (on, t) => unreachable!("the switch turned file transfer {on} while it was {}", t.is_some()),
+            (on, t) => {
+                let running = if t.is_some() { "on" } else { "off" };
+                skyward_sys::kmsg(&format!("file transfer switch {on} but the service is {running}"))?;
+            }
         }
         Ok(())
     }

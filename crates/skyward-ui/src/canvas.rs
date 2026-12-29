@@ -260,7 +260,7 @@ impl Canvas {
         }
     }
 
-    /// Copy the whole `src` canvas into this canvas with its top-left at `(dst_x, dst_y)`.
+    /// Copy the whole `src` canvas into this whole canvas at `(dst_x, dst_y)`.
     pub fn blit_at(&mut self, src: &Canvas, dst_x: u32, dst_y: u32) {
         assert!(self.whole() && src.whole(), "blit_at requires whole canvases");
         if dst_x >= self.w || dst_y >= self.h || src.w == 0 || src.h == 0 {
@@ -273,6 +273,36 @@ impl Canvas {
             let from = (row * src.w) as usize * 4;
             let to = (((dst_y + row) * self.w + dst_x) as usize) * 4;
             self.data[to..to + row_bytes].copy_from_slice(&src.data[from..from + row_bytes]);
+        }
+    }
+
+    /// Alpha-composite a whole layer into the rows and columns this canvas
+    /// currently holds. Unlike [`Self::blit_at`], this is safe for the banded
+    /// targets the UI draws one region at a time.
+    pub fn blend_layer_at(&mut self, src: &Canvas, dst_x: i32, dst_y: i32) {
+        assert!(src.whole(), "a composited layer holds all of itself");
+        if src.w == 0 || src.h == 0 {
+            return;
+        }
+        let (x0, x1) = self.columns(dst_x, dst_x + src.w as i32);
+        let (y0, y1) = self.rows(dst_y, dst_y + src.h as i32);
+        for y in y0..y1 {
+            let sy = (y - dst_y) as u32;
+            for x in x0..x1 {
+                let sx = (x - dst_x) as u32;
+                let from = ((sy * src.w + sx) * 4) as usize;
+                if src.data[from + 3] == 0 {
+                    continue;
+                }
+                let color = Rgba {
+                    r: src.data[from],
+                    g: src.data[from + 1],
+                    b: src.data[from + 2],
+                    a: src.data[from + 3],
+                };
+                let to = self.at(x, y);
+                blend_over(&mut self.data[to..to + 4], color, 1.0);
+            }
         }
     }
 
